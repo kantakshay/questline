@@ -21,7 +21,7 @@ Browser ──▶ Frontend (React) ──▶ Backend (Express) ──▶ Postgre
                        Gitea ──────────┘  (sign-in + webhooks)
 ```
 
-## Backend (`backend/`)
+## API (`api/`)
 
 **Stack:** Node 20 · Express 5 · PostgreSQL (`pg`) · `node:test`
 
@@ -97,7 +97,7 @@ src/
 docker compose up -d gitea postgres
 
 # 2. Backend (http://localhost:4000)
-cd backend
+cd api
 npm install
 cp .env.example .env     # fill in the Gitea values (see below)
 npm run migrate

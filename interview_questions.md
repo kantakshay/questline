@@ -582,3 +582,27 @@ real decisions in this repo. Each answer is written so you can explain *what* wa
   reset tokens (single use, short-lived, hashed at rest), and the two passwords drifting apart.
   Simplest answer: Questline is the only place students change their password, and it updates Gitea too.
 - Existing students keep using "Sign in with Gitea"; both buttons can coexist.
+
+### Q43. The API printed "listening on port 4000" but sign-in still served old config. What happened?
+
+- **Symptom:** after adding the OAuth client ID and secret to `.env`, `/auth/gitea/login` still
+  returned 503 "not configured", even though the log said "API listening on port 4000".
+- **Cause 1, stale process:** `node --watch` restarts on source changes, not `.env` changes, and
+  `dotenv` reads `.env` only once at startup. An orphaned old process still held port 4000 with the
+  old (empty) config and kept answering requests.
+- **Cause 2, swallowed error:** the new process got `EADDRINUSE`. In Express 5, `app.listen(port, cb)`
+  passes startup errors to `cb(err)` instead of throwing. Our callback ignored `err` and printed
+  "listening" anyway, then the process exited. The log lied.
+- **Fix:** `src/http/listen.js` wraps `listen` in a Promise that rejects on `err`. `index.js` logs
+  the error (with a hint for EADDRINUSE) and calls `process.exit(1)`, so a failed start is loud and
+  returns a non-zero exit code (which Railway or Docker treat as a crash and surface/restart).
+- **Tests:** binding to a free port resolves and serves requests; binding to an occupied port rejects
+  with `EADDRINUSE`.
+- **Lessons for experienced devs:**
+  - Never log success before you know it succeeded; "listening" belongs after the bind.
+  - Fail fast on startup errors: a half-started service is worse than a crashed one, because
+    health checks and humans get misled.
+  - Config is read at boot. Changing env vars means restarting (in prod: redeploy). Hot reload of
+    config needs an explicit mechanism (file watcher, SIGHUP handler).
+  - On Windows, `node --watch` children can outlive the parent; check `netstat -ano | findstr :4000`
+    when a port is "mysteriously" busy.

@@ -4,6 +4,7 @@ const { makeStore } = require('./db/store');
 const { makeUserStore } = require('./db/userStore');
 const { createGiteaOAuth } = require('./auth/giteaOAuth');
 const { createApp } = require('./app');
+const { listen } = require('./http/listen');
 
 const giteaOAuth = createGiteaOAuth({
   baseUrl: config.giteaBaseUrl,
@@ -25,6 +26,13 @@ const app = createApp({
   giteaOAuth,
 });
 
-app.listen(config.port, () => {
-  console.log(`API listening on port ${config.port}`);
-});
+listen(app, config.port).then(
+  () => {
+    console.log(`API listening on port ${config.port}`);
+  },
+  (err) => {
+    const hint = err.code === 'EADDRINUSE' ? ' (another process is using this port; stop it first)' : '';
+    console.error(`Could not start API on port ${config.port}: ${err.message}${hint}`);
+    process.exit(1);
+  },
+);

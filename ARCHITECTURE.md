@@ -388,7 +388,7 @@ flowchart LR
   certificate in pg v9.
 - **Migrations run by hand** (`npm run migrate` with `DATABASE_URL` pointing at Neon), on the
   `dev` branch first, then `main`, before deploying code that needs them.
-- **Monorepo.** Vercel's root directory is `frontend/`, Railway's is `backend/`.
+- **Monorepo.** Vercel's root directory is `frontend/`, Railway's is `api/` (and later `ai/` as a second service).
   Railway runs `npm start` and sets `PORT` itself.
 - **Admin-only merging** is enforced in Gitea with protected branches. The webhook can only
   observe a merge after it happens, and logs a warning if the merger isn't the admin.

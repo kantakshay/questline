@@ -1,5 +1,5 @@
 {
-  "name": "questline-backend",
+  "name": "questline-api",
   "version": "1.0.0",
   "description": "Questline API: Gitea webhooks, quests and reviewer queue",
   "main": "src/index.js",

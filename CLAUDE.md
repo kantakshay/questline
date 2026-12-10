@@ -1,7 +1,7 @@
 # Questline
 
 **Naming:** the project is called **Questline** everywhere: code, Docker (`questline-*`),
-packages (`questline-backend`, `questline-frontend`), database (`questline`), domains
+packages (`questline-api`, `questline-frontend`), database (`questline`), domains
 (`questline.io`), CLI (`questline`). Don't introduce other names.
 
 A peer coding learning platform. Students clone quest repos from a self-hosted
@@ -13,7 +13,7 @@ approver who merges. Teams are organised by language; v1 is JavaScript only.
 - Never commit, push, or create branches unless explicitly asked. The user handles git.
 - **No AI features yet.** The AI PR reviewer (Claude API) is deferred until just
   before release. Don't add the Anthropic SDK or AI code unless asked. The hook point
-  is marked in `backend/src/webhooks/giteaHandlers.js` ("AI reviewer hook").
+  is marked in `api/src/webhooks/giteaHandlers.js` ("AI reviewer hook").
 - Students always clone and push locally. Don't build a browser-based editor.
 - Quests should feel like missions, not homework. This matters for copy and UI text.
 - ask for approval before using git commands
@@ -29,8 +29,8 @@ approver who merges. Teams are organised by language; v1 is JavaScript only.
 
 ## Layout
 
-- `backend/`: Node 20 + Express 5, CommonJS, PostgreSQL via `pg` (Neon in prod for v1; Aurora later)
-- Production v1: Vercel (frontend, `app.questline.io`) · Railway (backend, `api.questline.io`) ·
+- `api/` (service questline-api): Node 20 + Express 5, CommonJS, PostgreSQL via `pg` (Neon in prod for v1; Aurora later)
+- Production v1: Vercel (frontend, `app.questline.io`) · Railway (questline-api, `api.questline.io`) ·
   Neon (Postgres) · Hetzner CX22 VPS (Gitea + Nginx, `git.questline.io`) · Cloudflare DNS.
   Details in `ARCHITECTURE.md` §7.
   - `src/index.js`: entry point. `src/app.js`: `createApp(deps)` with injected DB deps so tests run without Postgres
@@ -55,10 +55,10 @@ approver who merges. Teams are organised by language; v1 is JavaScript only.
 
 ```bash
 docker compose up -d gitea postgres   # from repo root
-cd backend
+cd api
 cp .env.example .env                  # then set GITEA_WEBHOOK_SECRET, GITEA_ADMIN_LOGIN, GITEA_OAUTH_CLIENT_ID/SECRET
 npm run migrate                       # apply SQL migrations
-npm run dev                           # API on :4000 with --watch
+npm run dev                           # API on :4000 with --watch (reloads on src changes, NOT .env: restart after editing .env)
 npm test                              # node:test, no DB needed
 npm run lint                          # ESLint (eslint.config.js)
 npm run format:check                  # Prettier check; `npm run format` to fix
@@ -81,7 +81,7 @@ cd frontend && npm test               # Vitest + Testing Library (jsdom)
   matching Gitea account through the Gitea admin API and stores it on the same `users` row
   (`gitea_user_id`, `password_hash` already exist). Both sign-in methods can coexist. See ARCHITECTURE.md §8.
 
-## Data model (`backend/src/db/migrations/`)
+## Data model (`api/src/db/migrations/`)
 
 users (role student|admin, experience_level junior|senior, gitea_login) · teams + team_members ·
 quests (slug, briefing, difficulty, xp, template_repo) · quest_enrollments (one Gitea repo per
@@ -111,9 +111,36 @@ for local dev. The handler:
   assignment completed, review_status updated
 - PRs in non-quest repos are still tracked, with `quest_id` NULL
 
-## Roadmap
+## Roadmap (3 phases, from the master build plan)
 
-- v1: ✅ Sign in with Gitea + experience level · quest catalogue + clone URL · reviewer queue · admin merge. AI reviewer added before release.
-- Branding: replace "Sign in with Gitea" with a Questline-branded sign-up (option 2, Gitea account auto-created).
-- AI reviewer, iterative: v1 raw diff + JS review rules → advisory Gitea comment; v2 RAG over quest reference docs; v3 eval set of 30–50 PRs scored using `feedback_log`.
-- Later: Java and other language packs, `questline` Rust CLI, AI scrum master / team chat.
+**Decisions that override the master plan text** (agreed 2026-12-10):
+- **Auth stays "Sign in with Gitea" + cookie sessions** for the web, not email/password + JWT.
+  The CLI gets its own revocable API token (browser sign-in once, sent as `Authorization: Bearer`).
+  Branded email sign-up remains the later option 2.
+- **CLI is named `questline`** (crate `questline-cli`), not `devquest`.
+- **Graduated reviewers:** a student whose PR for a quest is merged can review that quest.
+  Auto-assign = graduates of that quest only (excluding the author, least recently assigned first);
+  if none, Akshay reviews directly. Junior/senior is a self-declared profile label, not review power.
+- **Merge ≠ AI verdict:** a merge records the PR outcome; Akshay's approved/edited/rejected verdict on the
+  AI comment is recorded separately in `feedback_log` (otherwise every merged PR scores the AI as right).
+- Tests stay on `node:test` (not Mocha/Jest); request validation with zod; JSON responses `{ data, error }`.
+- Repo layout: one repo, one folder per service (`api/`, `frontend/`, later `ai/`, `cli/`), each deployed separately (Railway/Vercel root directory per service).
+
+**Phase 1: questline-api (Node/Express), in progress**
+- ✅ Gitea webhook (HMAC, dedupe, PR lifecycle), schema + migrations, Sign in with Gitea, onboarding, frontend wiring
+- ⏳ Quests (list, detail, admin create) · enrollments (create the student's repo from the quest template via Gitea API,
+  return clone URL) · `quest_completions` on merge · graduated reviewer assignment + Gitea PR comment ·
+  AI reviewer stub (posts "AI review pending" comment) · admin PR queue + merge via Gitea API ·
+  `/reviewers/eligible/:questId`, `/users/me/reviews` · CLI API tokens
+- Branding later: Questline-branded sign-up (option 2, Gitea account auto-created).
+
+**Phase 2: questline-ai (Python 3.11+ / FastAPI / Anthropic SDK)**
+- `POST /review { diff, quest_id, language } → { comment, model, tokens_used }`, `GET /health`, always HTTP 200 with `{ error }` on failure.
+- Iterate: v1 diff + JS rules prompt → v2 per-language rules YAML → v3 RAG (pgvector) → v4 eval set of 30–50 PRs from `feedback_log`.
+- The API replaces its stub with an HTTP call to `AI_SERVICE_URL`.
+
+**Phase 3: `questline` CLI (Rust: clap v4, reqwest + tokio, serde_json, comfy-table)**
+- `login`, `quests`, `start <quest-id>`, `status`, `whoami`, `reviews`; config in `~/.questline/config.toml`;
+  distributed via `cargo install` and GitHub Releases binaries.
+
+**Out of scope:** other language packs, Rust quests, AI scrum master/team chat, browser editor, payments.
