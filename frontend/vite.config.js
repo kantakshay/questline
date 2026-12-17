@@ -7,5 +7,8 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     restoreMocks: true,
+    // Reset each mock's call history between tests, so counts like "called 2 times"
+    // only see the current test (restoreMocks alone doesn't clear vi.fn() calls).
+    clearMocks: true,
   },
 })

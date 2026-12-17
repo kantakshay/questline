@@ -51,6 +51,18 @@
   color: var(--accent);
 }
 
+.topnav-link-soon {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.topnav-soon-tag {
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+
 .topnav-badge {
   background: var(--warning-bg);
   border: 1px solid #4a3a10;

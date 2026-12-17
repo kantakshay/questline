@@ -5,7 +5,15 @@ const { createApiRouter } = require('./api/apiRouter');
 const { cors } = require('./http/security');
 
 // Dependencies are injected so tests can run the app without Postgres or Gitea.
-function createApp({ config, withTransaction, makeStore, userStore, giteaOAuth, logger = console }) {
+function createApp({
+  config,
+  withTransaction,
+  makeStore,
+  userStore,
+  questStore,
+  giteaOAuth,
+  logger = console,
+}) {
   const app = express();
   app.disable('x-powered-by');
 
@@ -28,7 +36,7 @@ function createApp({ config, withTransaction, makeStore, userStore, giteaOAuth, 
 
   // Browser-facing routes: CORS for the Questline frontend only.
   app.use('/auth', cors(config.frontendUrl), createAuthRouter({ config, userStore, giteaOAuth, logger }));
-  app.use('/api', cors(config.frontendUrl), createApiRouter({ config, userStore }));
+  app.use('/api', cors(config.frontendUrl), createApiRouter({ config, userStore, questStore }));
 
   // JSON errors instead of Express's HTML page; no stack traces or internals to the client.
   app.use((err, req, res, _next) => {

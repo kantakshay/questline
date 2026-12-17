@@ -58,6 +58,7 @@ docker compose up -d gitea postgres   # from repo root
 cd api
 cp .env.example .env                  # then set GITEA_WEBHOOK_SECRET, GITEA_ADMIN_LOGIN, GITEA_OAUTH_CLIENT_ID/SECRET
 npm run migrate                       # apply SQL migrations
+npm run seed                          # load/refresh the starter quests (idempotent, upsert by slug)
 npm run dev                           # API on :4000 with --watch (reloads on src changes, NOT .env: restart after editing .env)
 npm test                              # node:test, no DB needed
 npm run lint                          # ESLint (eslint.config.js)
@@ -84,7 +85,8 @@ cd frontend && npm test               # Vitest + Testing Library (jsdom)
 ## Data model (`api/src/db/migrations/`)
 
 users (role student|admin, experience_level junior|senior, gitea_login) · teams + team_members ·
-quests (slug, briefing, difficulty, xp, template_repo) · quest_enrollments (one Gitea repo per
+quests (slug, track frontend|backend (003), briefing, difficulty, xp, template_repo; starter missions via
+`npm run seed`, 3 per track, frontend first) · quest_enrollments (one Gitea repo per
 student per quest; status in_progress → in_review → changes_requested → merged) ·
 pull_requests (state open|closed|merged; review_status drives the reviewer queue) ·
 review_assignments (seniors assigned to a PR) · review_comments (human or AI; AI columns
@@ -95,7 +97,9 @@ webhook_deliveries (dedupe by X-Gitea-Delivery) · sessions (002: hashed session
 
 Conventions: enums are CHECK constraints (not PG enum types); case-insensitive uniqueness
 via `lower()` indexes; new schema changes go in a new numbered migration file, never by
-editing an applied one.
+editing an applied one. Primary keys are `BIGINT GENERATED ALWAYS AS IDENTITY` (internal only);
+never put raw IDs in public URLs: use slugs, `/api/me`-style routes, or (if ever needed) a separate
+`public_id` UUIDv7 column. Authorization checks are what protect data, not unguessable IDs.
 
 ## Gitea webhook flow
 

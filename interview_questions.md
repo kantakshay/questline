@@ -606,3 +606,111 @@ real decisions in this repo. Each answer is written so you can explain *what* wa
     config needs an explicit mechanism (file watcher, SIGHUP handler).
   - On Windows, `node --watch` children can outlive the parent; check `netstat -ano | findstr :4000`
     when a port is "mysteriously" busy.
+
+### Q44. How do you load starter content (seed data), and why not put it in a migration?
+
+- **Migrations are for structure** (tables, columns, indexes). They run once per database and must never be edited after they've been applied.
+- **Seeds are for content** (Questline's starter missions). Content changes often (fixing a typo in a briefing), so it needs to be re-runnable.
+- **Idempotent seed:** `npm run seed` upserts each quest with `INSERT ... ON CONFLICT (slug) DO UPDATE`.
+  Running it twice gives the same result: 2 quests, same ids, refreshed text.
+  The slug is the **natural key** that makes this possible.
+- **One transaction for the whole seed:** either every quest is saved or none, so a half-seeded catalogue is impossible.
+- **Validate content before it reaches the DB:** a unit test checks the seed file (unique valid slugs, allowed difficulty, xp ≥ 0, `owner/name` template repo).
+  Mistakes fail in `npm test` instead of as a CHECK-constraint error during a deploy.
+- **Gotcha:** a conflicting upsert still consumes a sequence value, so ids get gaps (seeding twice moved `quests_id_seq` to 4 with only 2 rows). Never rely on gap-free ids.
+- **Trade-off to watch:** `DO UPDATE` means re-seeding overwrites edits made elsewhere.
+  Once the admin edits quests in the UI (M2), the seed should switch to `DO NOTHING` (insert-if-missing only), or be used for local/dev data only.
+
+### Q45. Walk through `GET /api/quests/:slug`. How are input validation, error shape and information leaks handled?
+
+- **Order of checks:** `loadSession` → `requireAuth` (401 if signed out, before any quest code runs) → zod validates `req.params.slug` → DB lookup → response.
+- **Validate at the boundary with zod:** `z.object({ slug: z.string().max(100).regex(SLUG_PATTERN) })` and `safeParse`.
+  - Malformed input gets a **400 before touching the database**. The test asserts the store was never called.
+  - `safeParse` returns `{ success, data | error }` instead of throwing, so the handler decides the status code explicitly.
+  - The regex is shared with the seed validation (`src/quests/slug.js`), so there's one definition of "valid slug".
+- **400 vs 404:** 400 = the request itself is malformed ("that can't be a slug"). 404 = well-formed, but nothing is there.
+- **Unpublished = 404, not 403:** a 403 would confirm a hidden draft exists (an information leak). The SQL filters `AND is_published`, so drafts are indistinguishable from nonexistent quests.
+- **Response DTOs:** `toQuestSummary` / `toQuestDetail` build the response explicitly, so internal columns (`id`, `template_repo`, `is_published`) can't leak even if the SQL later selects more. Tests feed the fake store extra columns to prove it.
+- **List vs detail payloads:** the list omits the long `briefing` (smaller, faster); the detail includes it.
+- **Consistent envelope `{ data, error }`:** helpers `sendData` / `sendError` (`src/http/respond.js`). The frontend handles every response one way.
+- **Unknown routes return a JSON 404** (catch-all at the end of the `/api` router) instead of Express's default HTML "Cannot GET" page. API clients shouldn't need to parse HTML.
+- **Failures:** a store error rejects the async handler → Express 5 forwards it to the error middleware → generic `{ error: 'internal server error' }` with the real error only in server logs.
+- **Why no pagination:** the catalogue is small and admin-curated (YAGNI). Pagination will arrive where lists are unbounded (the PR queue).
+
+### Q46. `npm audit` reports critical vulnerabilities in packages you never installed. How do you handle it?
+
+- **Where they come from:** transitive dependencies. We installed `express`; Express depends on `body-parser`, `qs`, `proxy-addr`.
+  ESLint depends on `cross-spawn` and `minimatch`. The `package-lock.json` pins the exact version of every package in the tree.
+- **Triage before fixing:**
+  1. Is it runtime (ships with the API) or dev-only (ESLint, Vite dev server)? Runtime issues are more urgent.
+  2. Is the vulnerable code path reachable? e.g. `proxy-addr`'s IP spoofing only matters with `trust proxy` configured; `body-parser`'s DoS is reachable by any client.
+  3. Is a non-breaking fix available? (`fixAvailable: true`, still within the semver ranges in `package.json`.)
+- **What we did:** `npm audit fix` (never `--force` blindly, since that can jump major versions). It only rewrote `package-lock.json` to patched versions inside the existing ranges:
+  body-parser 2.3.0→2.4.0, qs 6.16.0→6.17.2, proxy-addr 2.0.7→2.0.8, cross-spawn 7.0.6→7.1.2, minimatch 11.0.9→11.0.13; frontend vite 8.3.0→8.4.3, source-map-js 1.2.1→1.3.0.
+- **Verify:** lint, format check, all API and frontend tests, `npm audit` = 0, then a live check.
+- **Restart running processes:** a server keeps the old library code in memory until restarted. `node --watch` restarts on source edits, not lockfile changes. (On Windows, stopping `npm run dev` left orphan `node` processes holding ports 4000/5173; we found them with `Get-NetTCPConnection` and stopped them.)
+- **Commit the lockfile:** it's what makes every machine, CI and Railway install the same patched versions (`npm ci` installs exactly the lockfile).
+- **Ongoing practice:** run `npm audit` in CI (fail on high/critical for runtime deps), enable Dependabot/Renovate for update PRs, keep dependencies few (every package is code you trust), and review changelogs for majors.
+- **Supply-chain risk** goes beyond known CVEs: typosquatted or compromised packages. Mitigations: lockfiles, `npm ci`, minimal deps, provenance checks, avoiding install scripts where possible.
+
+### Q47. How does client-side routing work in the Questline frontend, and what can go wrong?
+
+- **SPA (single-page app):** the browser loads one `index.html` + JS bundle once. After that, React Router changes the URL with the
+  History API (`pushState`) and renders the matching page component, with **no full page reload**.
+- **Setup:** `<BrowserRouter>` in `main.jsx`; `<Routes>` in `App.jsx` maps `/` → Dashboard, `/quests` → QuestBoard, `*` → NotFound.
+  The top nav and sidebar stay mounted; only the main area changes.
+- **`<Link>` / `<NavLink>` vs `<a href>`:** a plain `<a href="/quests">` makes the browser request a new document, restarting the whole app
+  (re-running `GET /api/me`, flashing the loading screen). `NavLink` intercepts the click and navigates in-app, and gives `isActive`
+  so the highlighted nav item follows the URL. (Found by a test: the top nav had hard-coded `<a href>` links with "Dashboard" always active.)
+- **`end` on the `/` link:** without it, `/` matches as a prefix of every URL, so "Dashboard" would look active on `/quests` too.
+- **Auth still wins over the URL:** `App` decides signed-out → Login and not-onboarded → Onboarding *before* rendering `<Routes>`, so typing
+  `/quests` while signed out never shows the page or calls `GET /api/quests` (tested). Real protection is still the API's 401.
+- **Deep links and refresh:** opening `/quests` directly asks the *server* for `/quests`. Vite's dev server falls back to `index.html`;
+  in production Vercel needs a rewrite (all paths → `/index.html`), otherwise refresh gives a 404 from the host.
+- **Data fetching per page:** QuestBoard fetches in `useEffect` with a `cancelled` flag (ignore late responses after navigating away), a
+  status state machine (`loading → ready | error`), an empty state, and a **retry** that re-runs the effect by bumping a counter in its dependency array.
+- **Testing:** `MemoryRouter initialEntries={['/quests']}` starts a test on any URL; `within(region)` targets the sidebar vs the top nav when both
+  have a "Quest board" link. Vitest `clearMocks: true` resets call counts between tests (`restoreMocks` alone doesn't for `vi.fn()`).
+- **Gotcha we hit:** after upgrading Vite and adding a dependency, tests failed with `Cannot read properties of undefined (reading 'config')`
+  because of Vite's stale pre-bundle cache in `node_modules/.vite`. Deleting it fixed it. If tooling breaks right after dependency changes, suspect caches.
+
+### Q48. A detail page fetches data based on a URL parameter. What race condition can happen and how do you prevent it?
+
+- **Setup:** `/quests/:slug` → `const { slug } = useParams()` → `useEffect(() => getQuest(slug)..., [slug, attempt])`.
+  Because `slug` is in the dependency array, navigating from one quest to another **keeps the same component mounted** and re-runs the effect.
+- **The race:** open First Contact (slow response) → quickly navigate to Relay Station (fast response) → Relay renders → the old First Contact
+  response arrives **last** and overwrites the page. The URL says Relay Station, the screen shows First Contact.
+  Network responses don't arrive in the order requests were sent.
+- **Fix used:** the effect's cleanup sets `cancelled = true` for the previous run; each `.then` checks `if (cancelled) return`.
+  When `slug` changes, React runs the old effect's cleanup before starting the new one, so stale answers are ignored.
+- **Alternatives:** `AbortController` (also cancels the HTTP request itself, saving bandwidth); compare the response's slug with the current one;
+  or a data library (TanStack Query) keyed by `['quest', slug]` that handles this automatically.
+- **Proving it:** the test uses a hand-resolved ("deferred") promise to make the first response arrive after the second, then asserts the page
+  still shows Relay Station. We deleted the `cancelled` check on purpose and the test failed, so it's a real guard, not decoration.
+- **Error-state mapping:** 404 (unknown/unpublished) and 400 (malformed slug) both show "No such mission" (normal for a user, no retry);
+  network/5xx show a retryable error with no raw technical message.
+- **Rendering user/admin content safely:** the briefing is plain text in JSX, so React escapes it (no XSS); `white-space: pre-wrap` keeps its
+  line breaks. If we later support Markdown, it must go through a sanitiser (e.g. DOMPurify) before `dangerouslySetInnerHTML`.
+- **URL safety in the client:** `getQuest` uses `encodeURIComponent(slug)`, so a value like `../me?x=1` can't change which API path is called.
+
+### Q49. You need to add a required `track` column to a table that already has rows. Walk through the change end to end.
+
+- **New migration, never an edit:** `003_quest_tracks.sql`. `001` has already run on every database, so editing it would change nothing there
+  and would leave the databases inconsistent.
+- **Adding NOT NULL safely:**
+  - `ADD COLUMN track TEXT NOT NULL DEFAULT 'backend' CHECK (track IN ('frontend','backend'))` backfills existing rows in the same statement.
+    (Postgres 11+ stores a constant default as metadata, so this is instant even on big tables.)
+  - Then `ALTER COLUMN track DROP DEFAULT`, so new inserts **must** choose a track. A forgotten value fails loudly (NOT NULL violation)
+    instead of silently becoming "backend".
+  - Verified against the real DB: an insert without a track and an insert with `'mobile'` were both rejected.
+- **Enum as CHECK, with a named constraint** (`quests_track_check`): the project convention; easy to extend in a later migration.
+- **Ripple through the layers (vertical slice):** store SELECT + upsert (`track = EXCLUDED.track` so re-seeding can move a quest) →
+  API DTO includes `track` → seed content → UI groups by track → tests at every layer.
+- **Ordering:** `sort_order` with gaps (frontend 10/20/30, backend 110/120/130) so a mission can be inserted between two others later
+  without renumbering. The UI still renders sections in a fixed track order, so a backend-first API response can't flip them.
+- **Forward compatibility in the UI:** quests with an unknown track go to "Other missions" instead of disappearing. If the API gains a
+  track before the frontend deploy catches up, nothing is silently hidden.
+- **Deploy order matters in production:** run the migration **before** deploying code that selects `track`. Old code ignores the extra column,
+  so migrate → deploy API → deploy frontend works with no downtime. (The reverse order would make new code query a column that doesn't exist yet.)
+- **Content as data, validated by tests:** the seed test enforces 3 quests per track, frontend sort orders before backend, unique sort orders, and
+  each track opening with a beginner mission. Curriculum rules are checked like code.

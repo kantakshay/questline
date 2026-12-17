@@ -1,5 +1,7 @@
 const express = require('express');
 const { requireSameOrigin, loadSession, requireAuth } = require('../http/security');
+const { sendError } = require('../http/respond');
+const { createQuestRouter } = require('./questRouter');
 
 const EXPERIENCE_LEVELS = new Set(['junior', 'senior']);
 
@@ -17,7 +19,7 @@ function toPublicUser(u) {
   };
 }
 
-function createApiRouter({ config, userStore }) {
+function createApiRouter({ config, userStore, questStore }) {
   const router = express.Router();
   router.use(express.json({ limit: '10kb' }));
   router.use(requireSameOrigin(config.frontendUrl));
@@ -39,6 +41,12 @@ function createApiRouter({ config, userStore }) {
     }
     return res.json({ user: toPublicUser(updated) });
   });
+
+  // Every quest route needs a signed-in user.
+  router.use('/quests', requireAuth, createQuestRouter({ questStore }));
+
+  // Unknown /api routes: JSON 404 instead of Express's default HTML "Cannot GET" page.
+  router.use((req, res) => sendError(res, 404, 'not found'));
 
   return router;
 }

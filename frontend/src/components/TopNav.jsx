@@ -1,4 +1,9 @@
+import { NavLink } from 'react-router';
 import './TopNav.css';
+
+// NavLink (not <a href>) so clicks change pages without a full reload, and the
+// active item follows the URL instead of being hard-coded.
+const navClass = ({ isActive }) => `topnav-link${isActive ? ' active' : ''}`;
 
 function TopNav({ username, onLogout }) {
   return (
@@ -15,12 +20,16 @@ function TopNav({ username, onLogout }) {
       </div>
 
       <nav className="topnav-links">
-        <a className="topnav-link active" href="/">Dashboard</a>
-        <a className="topnav-link" href="/quests">Quests</a>
-        <a className="topnav-link" href="/review-queue">
+        <NavLink to="/" end className={navClass}>
+          Dashboard
+        </NavLink>
+        <NavLink to="/quests" className={navClass}>
+          Quest board
+        </NavLink>
+        <span className="topnav-link topnav-link-soon" aria-disabled="true">
           Review Queue
-          <span className="topnav-badge">1</span>
-        </a>
+          <span className="topnav-soon-tag">soon</span>
+        </span>
       </nav>
 
       <div className="topnav-spacer" />

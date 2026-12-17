@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { API_URL, ApiError, apiFetch, GITEA_LOGIN_URL } from './client';
+import { API_URL, ApiError, apiFetch, GITEA_LOGIN_URL, getQuest, listQuests } from './client';
 
 const jsonResponse = (status, body) =>
   new Response(body === undefined ? null : JSON.stringify(body), {
@@ -53,5 +53,29 @@ describe('apiFetch', () => {
 
   it('points the sign-in link at the backend Gitea login route', () => {
     expect(GITEA_LOGIN_URL).toBe(`${API_URL}/auth/gitea/login`);
+  });
+});
+
+describe('quest client', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('listQuests unwraps the { data, error } envelope', async () => {
+    const quests = [{ slug: 'first-contact' }];
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(200, { data: quests, error: null })));
+    expect(await listQuests()).toEqual(quests);
+  });
+
+  it('getQuest requests /api/quests/:slug and unwraps the data', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(200, { data: { slug: 'first-contact' }, error: null }));
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await getQuest('first-contact')).toEqual({ slug: 'first-contact' });
+    expect(fetchMock.mock.calls[0][0]).toBe(`${API_URL}/api/quests/first-contact`);
+  });
+
+  it('getQuest URL-encodes the slug so it cannot change the request path', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(400, { data: null, error: 'invalid quest slug' }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(getQuest('../me?x=1')).rejects.toMatchObject({ status: 400, message: 'invalid quest slug' });
+    expect(fetchMock.mock.calls[0][0]).toBe(`${API_URL}/api/quests/..%2Fme%3Fx%3D1`);
   });
 });

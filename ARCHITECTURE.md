@@ -64,8 +64,9 @@ flowchart LR
 - **Webhooks are the phone line between them.** Whenever something happens in Gitea (a PR
   opened, a review submitted, a merge), Gitea calls our backend and we update the scoreboard.
 - **The frontend is the window onto the scoreboard** (quest catalogue, clone URL, reviewer
-  queue). Sign-in, onboarding and sign-out talk to the real API; quests and stats are still
-  sample data until the quest API is built.
+  queue). Sign-in, onboarding, sign-out, the **quest board** (`/quests`) and **mission briefings** (`/quests/:slug`) talk to the real API.
+  The dashboard's "my missions" cards and progress stats are still sample data until enrollments (M3) exist.
+  Pages are real URLs handled by **React Router** in the browser (no page reloads); the API only serves JSON.
 - **Gitea is also the ID desk.** Students sign in to Questline with their Gitea account
   ("Sign in with Gitea"), so there's one account and Questline never handles passwords. See §8.
 - **The AI reviewer comes later.** It will read each PR's diff and leave an *advisory*
@@ -244,7 +245,8 @@ erDiagram
     }
     QUESTS {
         bigint id PK
-        text slug
+        text slug "public name in URLs"
+        text track "frontend or backend (003)"
         text briefing "the mission text"
         text difficulty
         int xp
@@ -492,8 +494,12 @@ password reset, rate limiting on login, and keeping the Questline and Gitea pass
 | PR lifecycle, reviewer statuses, merge outcome logging | ✅ Built + tested |
 | Sign in with Gitea, sessions, onboarding (junior/senior), sign-out | ✅ Built + tested (needs a Gitea OAuth app to try) |
 | Frontend ↔ backend: API client, CORS, CSRF origin check | ✅ Built + tested |
-| Lint, format, automated tests (backend 61, frontend 14) | ✅ |
-| Quest catalogue API + per-student repo creation (clone URL) | ⏳ Next |
+| Lint, format, automated tests (backend 82, frontend 42), `npm audit` clean | ✅ |
+| Quest catalogue: seed (`npm run seed`), `GET /api/quests`, `GET /api/quests/:slug` (zod, `{ data, error }`) | ✅ Built + tested |
+| Learning tracks: `quests.track` (migration 003), 3 starter missions per track, board grouped Frontend → Backend | ✅ Built + tested |
+| Frontend routing (React Router) + Quest board page | ✅ Built + tested |
+| Mission briefing page (`/quests/:slug`), "Start mission" disabled until M3 | ✅ Built + tested |
+| Per-student repo creation from the quest template (clone URL) | ⏳ M3 |
 | Reviewer queue + assignment API | ⏳ Next |
 | Branded Questline sign-up (option 2) | 🔜 Planned |
 | AI reviewer (Claude): advisory PR comments | 🔜 Before release |

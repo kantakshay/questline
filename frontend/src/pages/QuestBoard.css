@@ -1,0 +1,154 @@
+.quest-board {
+  flex: 1;
+  overflow-y: auto;
+  padding: 32px 40px;
+  background: var(--bg);
+}
+
+.quest-board-header {
+  margin-bottom: 28px;
+}
+
+.quest-board-eyebrow {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-3);
+  margin-bottom: 7px;
+}
+
+.quest-board-title {
+  font-family: var(--mono);
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--text-1);
+  letter-spacing: -0.025em;
+  margin: 0 0 8px;
+}
+
+.quest-board-intro {
+  font-size: 12.5px;
+  color: var(--text-2);
+  margin: 0;
+}
+
+.quest-board-status {
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.quest-board-retry {
+  margin-top: 10px;
+  padding: 6px 12px;
+  border-radius: 4px;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-bg);
+  border: 1px solid var(--accent-border);
+  cursor: pointer;
+}
+
+a.quest-board-retry {
+  display: inline-block;
+  text-decoration: none;
+}
+
+.quest-board-track {
+  margin-bottom: 32px;
+}
+
+.quest-board-track-title {
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-1);
+  letter-spacing: -0.01em;
+  margin: 0 0 4px;
+}
+
+.quest-board-track-intro {
+  font-size: 12px;
+  color: var(--text-2);
+  margin: 0 0 14px;
+}
+
+.quest-board-grid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 14px;
+}
+
+.quest-board-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  height: 100%;
+  box-sizing: border-box;
+  padding: 18px 20px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  text-decoration: none;
+  color: inherit;
+  transition: border-color 0.15s ease;
+}
+
+.quest-board-card:hover,
+.quest-board-card:focus-visible {
+  border-color: var(--accent-border);
+}
+
+.quest-board-card-title {
+  font-family: var(--mono);
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-1);
+}
+
+.quest-board-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.quest-board-dot {
+  color: var(--text-3);
+}
+
+.quest-board-difficulty-beginner {
+  color: var(--success);
+}
+
+.quest-board-difficulty-intermediate {
+  color: var(--warning);
+}
+
+.quest-board-difficulty-advanced {
+  color: #f87171;
+}
+
+.quest-board-card-xp {
+  font-family: var(--mono);
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.quest-board-card-cta {
+  margin-top: auto;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+}

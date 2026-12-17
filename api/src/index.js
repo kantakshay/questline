@@ -2,6 +2,7 @@ const config = require('./config');
 const { pool, withTransaction } = require('./db/pool');
 const { makeStore } = require('./db/store');
 const { makeUserStore } = require('./db/userStore');
+const { makeQuestStore } = require('./db/questStore');
 const { createGiteaOAuth } = require('./auth/giteaOAuth');
 const { createApp } = require('./app');
 const { listen } = require('./http/listen');
@@ -23,6 +24,7 @@ const app = createApp({
   withTransaction,
   makeStore,
   userStore: makeUserStore(pool),
+  questStore: makeQuestStore(pool),
   giteaOAuth,
 });
 

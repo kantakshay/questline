@@ -1,9 +1,13 @@
 import { useEffect, useState } from 'react';
+import { Route, Routes } from 'react-router';
 import TopNav from './components/TopNav';
 import Sidebar from './components/Sidebar';
 import Dashboard from './pages/Dashboard';
 import Login from './pages/Login';
 import Onboarding from './pages/Onboarding';
+import QuestBoard from './pages/QuestBoard';
+import QuestDetail from './pages/QuestDetail';
+import NotFound from './pages/NotFound';
 import { getMe, logout } from './api/client';
 import './App.css';
 
@@ -72,7 +76,14 @@ function App() {
       <TopNav username={user.username} onLogout={handleLogout} />
       <div className="app-body">
         <Sidebar progress={PROGRESS} />
-        <Dashboard username={user.displayName || user.username} />
+        {/* The URL decides which page fills the main area; nav and sidebar stay put. */}
+        <Routes>
+          <Route path="/" element={<Dashboard username={user.displayName || user.username} />} />
+          <Route path="/quests" element={<QuestBoard />} />
+          {/* ":slug" is a URL parameter: it matches any one segment, e.g. /quests/first-contact. */}
+          <Route path="/quests/:slug" element={<QuestDetail />} />
+          <Route path="*" element={<NotFound />} />
+        </Routes>
       </div>
     </div>
   );

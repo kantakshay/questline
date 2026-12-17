@@ -31,3 +31,7 @@ export const getMe = () => apiFetch('/api/me').then((d) => d.user);
 export const setExperienceLevel = (experienceLevel) =>
   apiFetch('/api/me', { method: 'PATCH', body: { experienceLevel } }).then((d) => d.user);
 export const logout = () => apiFetch('/auth/logout', { method: 'POST' });
+
+// Quest routes use the { data, error } envelope: return just the data.
+export const listQuests = () => apiFetch('/api/quests').then((d) => d.data);
+export const getQuest = (slug) => apiFetch(`/api/quests/${encodeURIComponent(slug)}`).then((d) => d.data);

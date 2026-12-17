@@ -1,9 +1,11 @@
+import { NavLink } from 'react-router';
 import './Sidebar.css';
 
+// Items with `to` are real pages; the rest arrive in later milestones.
 const NAV_ITEMS = [
-  { key: 'dashboard', label: 'Dashboard', active: true },
-  { key: 'quests', label: 'Quests' },
-  { key: 'review-queue', label: 'Review Queue', badge: 1 },
+  { key: 'dashboard', label: 'Dashboard', to: '/' },
+  { key: 'quests', label: 'Quest board', to: '/quests' },
+  { key: 'review-queue', label: 'Review Queue' },
   { key: 'profile', label: 'Profile' },
 ];
 
@@ -27,12 +29,25 @@ function Sidebar({ progress }) {
     <aside className="sidebar">
       <div className="sidebar-nav">
         <div className="sidebar-label">Navigation</div>
-        {NAV_ITEMS.map((item) => (
-          <div key={item.key} className={`sidebar-item${item.active ? ' active' : ''}`}>
-            <span className="sidebar-item-label">{item.label}</span>
-            {item.badge != null && <span className="sidebar-item-badge">{item.badge}</span>}
-          </div>
-        ))}
+        {NAV_ITEMS.map((item) =>
+          item.to ? (
+            // NavLink knows the current URL and marks the matching item active.
+            // `end` stops "/" from also matching "/quests".
+            <NavLink
+              key={item.key}
+              to={item.to}
+              end={item.to === '/'}
+              className={({ isActive }) => `sidebar-item${isActive ? ' active' : ''}`}
+            >
+              <span className="sidebar-item-label">{item.label}</span>
+            </NavLink>
+          ) : (
+            <div key={item.key} className="sidebar-item sidebar-item-soon" aria-disabled="true">
+              <span className="sidebar-item-label">{item.label}</span>
+              <span className="sidebar-item-soon-tag">soon</span>
+            </div>
+          ),
+        )}
       </div>
 
       <div className="sidebar-progress-wrap">

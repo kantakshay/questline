@@ -33,6 +33,24 @@
   margin-bottom: 2px;
 }
 
+a.sidebar-item {
+  text-decoration: none;
+  border: 1px solid transparent;
+}
+
+.sidebar-item-soon {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.sidebar-item-soon-tag {
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+
 .sidebar-item-label {
   font-family: var(--mono);
   font-size: 12px;
