@@ -8,16 +8,14 @@ import Onboarding from './pages/Onboarding';
 import QuestBoard from './pages/QuestBoard';
 import QuestDetail from './pages/QuestDetail';
 import NotFound from './pages/NotFound';
+import Reviews from './pages/Reviews';
+import Settings from './pages/Settings';
+import PrReview from './pages/prReview/PrReview';
+import AdminQuests from './pages/admin/AdminQuests';
+import AdminPrs from './pages/admin/AdminPrs';
+import QuestEditor from './pages/admin/QuestEditor';
 import { getMe, logout } from './api/client';
 import './App.css';
-
-// Still sample data until the quest API exists.
-const PROGRESS = {
-  questsDone: 5,
-  questsTotal: 12,
-  prsMerged: 4,
-  reviewsGiven: 3,
-};
 
 // Reads ?login_error=... set by the backend after a failed sign-in, then removes it from the URL.
 function takeLoginError() {
@@ -71,17 +69,29 @@ function App() {
   if (status === 'signedOut') return <Login errorCode={loginError} />;
   if (user.needsOnboarding) return <Onboarding user={user} onDone={setUser} />;
 
+  const isAdmin = user.role === 'admin';
+
   return (
     <div className="app-shell">
       <TopNav username={user.username} onLogout={handleLogout} />
       <div className="app-body">
-        <Sidebar progress={PROGRESS} />
+        <Sidebar isAdmin={isAdmin} />
         {/* The URL decides which page fills the main area; nav and sidebar stay put. */}
         <Routes>
           <Route path="/" element={<Dashboard username={user.displayName || user.username} />} />
           <Route path="/quests" element={<QuestBoard />} />
           {/* ":slug" is a URL parameter: it matches any one segment, e.g. /quests/first-contact. */}
           <Route path="/quests/:slug" element={<QuestDetail />} />
+          <Route path="/reviews" element={<Reviews />} />
+          {/* A PR's natural address: repo owner + repo name + PR number. The API decides who may see it. */}
+          <Route path="/prs/:owner/:repo/:number" element={<PrReview />} />
+          <Route path="/settings" element={<Settings />} />
+          {/* Admin pages only exist for admins: a student who types the URL gets "Off the map".
+              That is just tidiness; the API's requireAdmin is what actually protects the data. */}
+          {isAdmin && <Route path="/admin/quests" element={<AdminQuests />} />}
+          {isAdmin && <Route path="/admin/quests/new" element={<QuestEditor />} />}
+          {isAdmin && <Route path="/admin/quests/:slug/edit" element={<QuestEditor />} />}
+          {isAdmin && <Route path="/admin/prs" element={<AdminPrs />} />}
           <Route path="*" element={<NotFound />} />
         </Routes>
       </div>

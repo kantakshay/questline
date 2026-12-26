@@ -7,7 +7,30 @@ import { loginErrorMessage } from './pages/Login';
 
 vi.mock('./api/client', async (importOriginal) => {
   const actual = await importOriginal();
-  return { ...actual, getMe: vi.fn(), setExperienceLevel: vi.fn(), logout: vi.fn(), listQuests: vi.fn() };
+  return {
+    ...actual,
+    getMe: vi.fn(),
+    setExperienceLevel: vi.fn(),
+    logout: vi.fn(),
+    listQuests: vi.fn(),
+    listAdminQuests: vi.fn(),
+    listMyMissions: vi.fn(),
+    getMyProgress: vi.fn(),
+    listMyReviews: vi.fn(),
+    listApiTokens: vi.fn(),
+    listOpenPullRequests: vi.fn(),
+  };
+});
+
+const PROGRESS = { questsDone: 1, questsTotal: 6, xp: 100, prsMerged: 1, reviewsGiven: 2, reviewsWaiting: 0 };
+
+// Pages fetch their own data; give every fetch a harmless default answer.
+beforeEach(() => {
+  api.listMyMissions.mockResolvedValue([]);
+  api.getMyProgress.mockResolvedValue(PROGRESS);
+  api.listMyReviews.mockResolvedValue([]);
+  api.listApiTokens.mockResolvedValue([]);
+  api.listOpenPullRequests.mockResolvedValue([]);
 });
 
 // MemoryRouter = a router that keeps the URL in memory, so tests can start on any page.
@@ -142,12 +165,58 @@ describe('App navigation', () => {
     expect(api.getMe).toHaveBeenCalledOnce();
   });
 
-  it('top nav links are router links, not plain page-reloading <a href> links to unbuilt pages', async () => {
+  it('top nav links are router links to real pages, including Reviews', async () => {
     api.getMe.mockResolvedValue(baseUser);
     renderApp('/');
     const topNav = await screen.findByRole('navigation');
     expect(within(topNav).getByRole('link', { name: 'Quest board' }).getAttribute('href')).toBe('/quests');
-    expect(within(topNav).queryByRole('link', { name: /Review Queue/ })).toBeNull();
+    expect(within(topNav).getByRole('link', { name: 'Reviews' }).getAttribute('href')).toBe('/reviews');
+    expect(within(topNav).queryByText('soon')).toBeNull();
+  });
+
+  it('the sidebar shows real progress from the API, not sample numbers', async () => {
+    api.getMe.mockResolvedValue(baseUser);
+    renderApp('/');
+    const sidebar = await screen.findByRole('complementary');
+    expect(await within(sidebar).findByText('1 / 6')).toBeTruthy();
+    expect(within(sidebar).getByText('100')).toBeTruthy(); // XP
+  });
+
+  it('the sidebar hides progress (instead of crashing) when it cannot load', async () => {
+    api.getMe.mockResolvedValue(baseUser);
+    api.getMyProgress.mockRejectedValue(new TypeError('Failed to fetch'));
+    renderApp('/');
+    const sidebar = await screen.findByRole('complementary');
+    await waitFor(() => expect(api.getMyProgress).toHaveBeenCalled());
+    expect(within(sidebar).queryByText('Your Progress')).toBeNull();
+    expect(within(sidebar).getByRole('link', { name: 'Dashboard' })).toBeTruthy();
+  });
+
+  it('opens the Reviews and Settings pages from the sidebar', async () => {
+    api.getMe.mockResolvedValue(baseUser);
+    renderApp('/');
+    const sidebar = await screen.findByRole('complementary');
+    fireEvent.click(within(sidebar).getByRole('link', { name: 'Reviews' }));
+    expect(await screen.findByRole('heading', { name: 'Reviews for you' })).toBeTruthy();
+    fireEvent.click(within(sidebar).getByRole('link', { name: 'Settings' }));
+    expect(await screen.findByRole('heading', { name: 'CLI access tokens' })).toBeTruthy();
+  });
+
+  it('an admin can open the PR queue', async () => {
+    api.getMe.mockResolvedValue({ ...baseUser, username: 'kant_akshay', role: 'admin' });
+    renderApp('/');
+    const sidebar = await screen.findByRole('complementary');
+    fireEvent.click(within(sidebar).getByRole('link', { name: 'PR queue' }));
+    expect(await screen.findByRole('heading', { name: 'PR queue' })).toBeTruthy();
+    expect(api.listOpenPullRequests).toHaveBeenCalledOnce();
+  });
+
+  it('a student has no PR queue link, and /admin/prs is "Off the map"', async () => {
+    api.getMe.mockResolvedValue(baseUser);
+    renderApp('/admin/prs');
+    expect(await screen.findByRole('heading', { name: 'Off the map' })).toBeTruthy();
+    expect(within(screen.getByRole('complementary')).queryByRole('link', { name: 'PR queue' })).toBeNull();
+    expect(api.listOpenPullRequests).not.toHaveBeenCalled();
   });
 
   it('loads the quest board directly from its URL', async () => {
@@ -162,6 +231,29 @@ describe('App navigation', () => {
     renderApp('/no/such/page');
     expect(await screen.findByRole('heading', { name: 'Off the map' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Sign out' })).toBeTruthy();
+  });
+
+  it('an admin sees "Mission control" in the sidebar and can open it', async () => {
+    api.getMe.mockResolvedValue({ ...baseUser, username: 'kant_akshay', role: 'admin' });
+    api.listAdminQuests.mockResolvedValue([]);
+    renderApp('/');
+
+    const sidebar = await screen.findByRole('complementary');
+    fireEvent.click(within(sidebar).getByRole('link', { name: 'Mission control' }));
+    expect(await screen.findByRole('heading', { name: 'Mission control' })).toBeTruthy();
+    expect(within(sidebar).getByRole('link', { name: 'Mission control' }).className).toContain('active');
+    expect(api.listAdminQuests).toHaveBeenCalledOnce();
+  });
+
+  it('a student has no "Mission control" link, and typing the admin URL shows "Off the map"', async () => {
+    api.getMe.mockResolvedValue(baseUser); // role: student
+    for (const path of ['/admin/quests', '/admin/quests/new', '/admin/quests/first-contact/edit']) {
+      renderApp(path);
+      expect(await screen.findByRole('heading', { name: 'Off the map' })).toBeTruthy();
+      expect(within(screen.getByRole('complementary')).queryByRole('link', { name: 'Mission control' })).toBeNull();
+      cleanup();
+    }
+    expect(api.listAdminQuests).not.toHaveBeenCalled();
   });
 
   it('never shows app pages to a signed-out visitor, whatever the URL', async () => {

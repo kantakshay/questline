@@ -1,0 +1,427 @@
+/* M11: the PR review page. Uses the app's dark palette; diff2html renders in its dark scheme. */
+
+.pr-page {
+  max-width: 1100px;
+}
+
+.pr-badge {
+  display: inline-block;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 10px;
+  border: 1px solid currentColor;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.pr-badge-success {
+  color: var(--success);
+}
+.pr-badge-warning {
+  color: var(--warning);
+}
+.pr-badge-accent {
+  color: var(--accent);
+}
+.pr-badge-muted {
+  color: var(--text-2);
+}
+
+/* ---- tabs ---- */
+
+.pr-tabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+  margin: 8px 0 20px;
+}
+
+.pr-tab {
+  padding: 10px 16px;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  cursor: pointer;
+}
+
+.pr-tab[aria-selected='true'] {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+
+.pr-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.pr-panel[hidden] {
+  display: none;
+}
+
+/* ---- overview ---- */
+
+.pr-overview {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.pr-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+  margin: 0;
+}
+
+.pr-facts > div {
+  padding: 12px 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.pr-facts dt {
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-3);
+  margin-bottom: 6px;
+}
+
+.pr-facts dd {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-1);
+}
+
+.pr-facts a {
+  color: var(--accent);
+}
+
+.pr-card {
+  padding: 14px 18px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.pr-card-ai {
+  border-color: var(--accent-border);
+}
+
+/* Student-written text: keep their line breaks, wrap long lines. */
+.pr-text {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-1);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.pr-add {
+  color: var(--success);
+  font-family: var(--mono);
+}
+
+.pr-del {
+  color: #f87171;
+  font-family: var(--mono);
+}
+
+.pr-link-button {
+  background: none;
+  border: none;
+  padding: 0;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.pr-link-button:disabled {
+  color: var(--text-3);
+  cursor: not-allowed;
+}
+
+/* ---- commits ---- */
+
+.pr-sha {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--accent);
+}
+
+.pr-commit-body {
+  margin: 0 0 6px;
+  font-size: 12px;
+  color: var(--text-2);
+  white-space: pre-wrap;
+}
+
+.pr-more {
+  margin-top: 14px;
+}
+
+/* ---- files ---- */
+
+.pr-files {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pr-file {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.pr-file-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.pr-file[open] > .pr-file-header {
+  border-bottom: 1px solid var(--border);
+}
+
+.pr-file-path {
+  font-family: var(--mono);
+  font-weight: 600;
+  color: var(--text-1);
+  overflow-wrap: anywhere;
+  flex: 1;
+}
+
+.pr-file-status {
+  font-family: var(--mono);
+  font-size: 10px;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+
+.pr-file-status-added {
+  color: var(--success);
+}
+.pr-file-status-deleted {
+  color: #f87171;
+}
+.pr-file-status-renamed {
+  color: var(--warning);
+}
+
+.pr-file-comment {
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 3px 10px;
+  border-radius: 6px;
+  color: var(--accent);
+  background: var(--accent-bg);
+  border: 1px solid var(--accent-border);
+  cursor: pointer;
+}
+
+.pr-file-note {
+  margin: 0;
+  padding: 12px 14px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+/* diff2html draws its own file header; ours (above) replaces it. */
+.pr-diff .d2h-file-header {
+  display: none;
+}
+
+.pr-diff .d2h-file-wrapper {
+  margin-bottom: 0;
+  border: none;
+  border-radius: 0;
+}
+
+.pr-diff .d2h-wrapper {
+  font-size: 12px;
+}
+
+/* ---- review comments inside the diff ---- */
+
+.pr-file-comment-count {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--warning);
+}
+
+.pr-diff tr.pr-inline-row > td {
+  padding: 8px 12px 10px 60px;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
+.pr-inline-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 760px;
+  /* Back to the page's font: diff2html sets a monospace font on the whole table. */
+  font-family: var(--sans);
+  white-space: normal;
+}
+
+.pr-inline-comment {
+  padding: 8px 12px;
+  border: 1px solid var(--accent-border);
+  border-left: 3px solid var(--accent);
+  border-radius: 6px;
+  background: var(--surface-2);
+}
+
+.pr-inline-meta {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.pr-inline-comment .pr-text {
+  margin-top: 4px;
+  font-size: 12.5px;
+}
+
+.pr-reply-open {
+  align-self: flex-start;
+}
+
+.pr-reply-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pr-reply-form textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text-1);
+  font-family: var(--sans);
+  font-size: 12.5px;
+  resize: vertical;
+}
+
+.pr-reply-form textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.pr-other-comments {
+  padding: 4px 14px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.pr-other-comments .pr-file-note {
+  padding: 8px 0;
+}
+
+/* ---- reviews ---- */
+
+.pr-reviews {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.pr-review-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pr-review {
+  padding: 14px 18px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.pr-review-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pr-review-author {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-1);
+}
+
+.pr-inline-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0 0 0 12px;
+  border-left: 2px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pr-inline-where {
+  font-size: 11px;
+  color: var(--accent);
+}
+
+.pr-review-form {
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
+}
+
+.pr-events {
+  border: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pr-event {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-1);
+  cursor: pointer;
+}
+
+.pr-draft {
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  padding: 12px 14px;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
