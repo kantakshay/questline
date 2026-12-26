@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { makeQuestStore } = require('../src/db/questStore');
+const { makeQuestStore, EDITABLE_COLUMNS } = require('../src/db/questStore');
 const { isValidSlug, SLUG_MAX_LENGTH } = require('../src/quests/slug');
 const { starterQuests } = require('../src/db/seeds/starterQuests');
 
@@ -55,14 +55,16 @@ test('getPublishedQuestBySlug never puts the slug into the SQL text', async () =
   assert.deepEqual(db.calls[0].params, [hostile]);
 });
 
-test('upsertQuest inserts or updates by slug, with every value as a parameter', async () => {
-  const db = recordingDb({ rows: [{ id: 1, slug: 'first-contact' }] });
+test('createQuest inserts with every value as a parameter and returns the new row', async () => {
+  const saved = { slug: 'agent-dossier', title: 'Agent Dossier' };
+  const db = recordingDb({ rows: [saved] });
   const quest = starterQuests[0];
-  const row = await makeQuestStore(db).upsertQuest(quest);
+  const row = await makeQuestStore(db).createQuest(quest);
 
-  assert.deepEqual(row, { id: 1, slug: 'first-contact' });
+  assert.deepEqual(row, saved);
   const { sql, params } = db.calls[0];
-  assert.match(sql, /ON CONFLICT \(slug\) DO UPDATE/);
+  assert.match(sql, /ON CONFLICT \(slug\) DO NOTHING/);
+  assert.doesNotMatch(sql, /DO UPDATE/, 'creating (and re-seeding) must never overwrite an existing quest');
   assert.deepEqual(params, [
     quest.slug,
     quest.title,
@@ -75,7 +77,72 @@ test('upsertQuest inserts or updates by slug, with every value as a parameter', 
     quest.isPublished,
     quest.track,
   ]);
-  assert.match(sql, /track\s+= EXCLUDED\.track/, 're-seeding must be able to move a quest to another track');
+});
+
+test('createQuest returns null when the slug is already taken (no row inserted)', async () => {
+  const db = recordingDb({ rows: [] }); // what DO NOTHING ... RETURNING gives on a conflict
+  assert.equal(await makeQuestStore(db).createQuest(starterQuests[0]), null);
+});
+
+test('listAllQuests includes drafts and admin fields, but not briefings', async () => {
+  const db = recordingDb();
+  await makeQuestStore(db).listAllQuests();
+  const { sql } = db.calls[0];
+  assert.doesNotMatch(sql, /WHERE is_published/, 'admins must see drafts too');
+  assert.match(sql, /is_published/);
+  assert.match(sql, /template_repo/);
+  assert.match(sql, /ORDER BY sort_order, id/);
+  assert.doesNotMatch(sql, /briefing/);
+});
+
+test('getQuestBySlug finds drafts too, with the slug as a parameter', async () => {
+  const db = recordingDb({ rows: [{ slug: 'secret-draft' }] });
+  assert.deepEqual(await makeQuestStore(db).getQuestBySlug('secret-draft'), { slug: 'secret-draft' });
+  assert.doesNotMatch(db.calls[0].sql, /AND is_published/, 'admins can open drafts');
+  assert.match(db.calls[0].sql, /WHERE slug = \$1$/);
+  assert.deepEqual(db.calls[0].params, ['secret-draft']);
+  assert.equal(await makeQuestStore(recordingDb()).getQuestBySlug('ghost'), null);
+});
+
+test('updateQuest only sets the given fields, maps names to columns, and parameterizes values', async () => {
+  const db = recordingDb({ rows: [{ slug: 'first-contact' }] });
+  const row = await makeQuestStore(db).updateQuest('first-contact', {
+    title: 'New Title',
+    isPublished: false,
+  });
+
+  assert.deepEqual(row, { slug: 'first-contact' });
+  const { sql, params } = db.calls[0];
+  assert.match(sql, /SET title = \$1, is_published = \$2, updated_at = now\(\)/);
+  assert.match(sql, /WHERE slug = \$3/);
+  assert.deepEqual(params, ['New Title', false, 'first-contact']);
+  assert.doesNotMatch(sql, /briefing =/, 'fields that were not sent stay untouched');
+});
+
+test('updateQuest ignores keys that are not on the allow-list (they never reach the SQL)', async () => {
+  const db = recordingDb({ rows: [{ slug: 'first-contact' }] });
+  await makeQuestStore(db).updateQuest('first-contact', {
+    xp: 300,
+    slug: 'hijacked',
+    'id = 1; DROP TABLE quests; --': 'x',
+  });
+  const { sql, params } = db.calls[0];
+  assert.match(sql, /SET xp = \$1, updated_at/);
+  assert.doesNotMatch(sql, /DROP|hijacked|slug =\s*\$1/);
+  assert.deepEqual(params, [300, 'first-contact']);
+});
+
+test('updateQuest returns null for an unknown slug and refuses an empty change set', async () => {
+  assert.equal(await makeQuestStore(recordingDb()).updateQuest('ghost', { xp: 1 }), null);
+  await assert.rejects(
+    () => makeQuestStore(recordingDb()).updateQuest('first-contact', {}),
+    /at least one change/,
+  );
+});
+
+test('EDITABLE_COLUMNS never includes the slug or id', () => {
+  assert.equal('slug' in EDITABLE_COLUMNS, false);
+  assert.equal('id' in EDITABLE_COLUMNS, false);
 });
 
 test('the quest list includes each quest track so the board can group by it', async () => {

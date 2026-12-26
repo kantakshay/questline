@@ -1,5 +1,6 @@
-// The first missions every student sees. Content, not schema: edit freely and re-run
-// `npm run seed` (it updates quests by slug). From M2 the admin page manages quests.
+// The first missions every student sees, for a fresh database. `npm run seed` only inserts
+// missing quests (by slug); it never overwrites existing ones. To change a quest that is
+// already in the database, use mission control (/admin/quests), not this file.
 //
 // templateRepo is the Gitea "owner/name" each student's repo will be copied from.
 // The template repos themselves are created in M3 (enrollment).

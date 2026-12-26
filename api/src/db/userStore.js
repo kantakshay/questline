@@ -51,6 +51,54 @@ function makeUserStore(db) {
       await db.query('DELETE FROM sessions WHERE id_hash = $1', [idHash]);
     },
 
+    // ---- CLI API tokens (M10) ----
+
+    async createApiToken({ userId, name, tokenHash, tokenHint }) {
+      const { rows } = await db.query(
+        `INSERT INTO api_tokens (user_id, name, token_hash, token_hint)
+         VALUES ($1, $2, $3, $4)
+         RETURNING public_id, name, token_hint, created_at, last_used_at`,
+        [userId, name, tokenHash, tokenHint],
+      );
+      return rows[0];
+    },
+
+    async listApiTokens(userId) {
+      const { rows } = await db.query(
+        `SELECT public_id, name, token_hint, created_at, last_used_at
+         FROM api_tokens WHERE user_id = $1 AND revoked_at IS NULL
+         ORDER BY created_at DESC, id DESC`,
+        [userId],
+      );
+      return rows;
+    },
+
+    // The user_id condition is the authorization check: you can only revoke your own tokens.
+    // Someone else's token id simply "doesn't exist" for you (false → 404).
+    async revokeApiToken(userId, publicId) {
+      const { rowCount } = await db.query(
+        `UPDATE api_tokens SET revoked_at = now()
+         WHERE public_id = $2 AND user_id = $1 AND revoked_at IS NULL`,
+        [userId, publicId],
+      );
+      return rowCount === 1;
+    },
+
+    // Bearer token → user (null if unknown or revoked). Also stamps last_used_at, so the
+    // settings page can show "last used" and stale tokens are easy to spot.
+    async findApiTokenUser(tokenHash) {
+      const { rows } = await db.query(
+        `WITH t AS (
+           UPDATE api_tokens SET last_used_at = now()
+           WHERE token_hash = $1 AND revoked_at IS NULL
+           RETURNING user_id
+         )
+         SELECT ${SESSION_USER_COLUMNS} FROM t JOIN users u ON u.id = t.user_id`,
+        [tokenHash],
+      );
+      return rows[0] ?? null;
+    },
+
     // Experience level is chosen once at onboarding. Returns null if it was already set,
     // so a junior can't quietly promote themselves to senior (seniors review others' code).
     async setExperienceLevelIfUnset(userId, level) {

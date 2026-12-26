@@ -98,7 +98,10 @@ function makeStore(db) {
     async setEnrollmentStatus(enrollmentId, status) {
       await db.query(
         `UPDATE quest_enrollments
-         SET status = $2, completed_at = CASE WHEN $2 = 'merged' THEN now() ELSE NULL END
+         SET status = $2,
+             -- COALESCE keeps the first completion time if the same merge is applied twice
+             -- (webhook + reconciliation).
+             completed_at = CASE WHEN $2 = 'merged' THEN COALESCE(completed_at, now()) ELSE NULL END
          WHERE id = $1`,
         [enrollmentId, status],
       );
@@ -118,6 +121,74 @@ function makeStore(db) {
          WHERE pr_id = $1 AND reviewer_user_id = $2 AND status = 'assigned'`,
         [prId, reviewerUserId],
       );
+    },
+
+    // ---- M5: completions ----
+
+    // Merged quest PR → the student completed the quest. ON CONFLICT DO NOTHING makes it
+    // idempotent: a redelivered merge event (or a second merged PR for the same quest)
+    // never awards XP twice. Returns true only the first time.
+    async recordCompletion({ enrollmentId, prId }) {
+      const { rowCount } = await db.query(
+        `INSERT INTO quest_completions (user_id, quest_id, enrollment_id, pr_id, xp_awarded)
+         SELECT e.user_id, e.quest_id, e.id, $2, q.xp
+         FROM quest_enrollments e JOIN quests q ON q.id = e.quest_id
+         WHERE e.id = $1
+         ON CONFLICT (user_id, quest_id) DO NOTHING`,
+        [enrollmentId, prId],
+      );
+      return rowCount === 1;
+    },
+
+    // ---- M6: graduated reviewers ----
+
+    // A graduate of the quest (not the author), least recently assigned first; never-assigned
+    // graduates come first of all (NULLS FIRST). This spreads reviews fairly.
+    // FOR UPDATE OF u SKIP LOCKED: if two PRs are opened at the same moment, the second
+    // transaction skips the graduate the first one is busy assigning, instead of both picking
+    // the same person (the classic "job queue" pattern).
+    async pickGraduateReviewer(questId, authorUserId) {
+      const { rows } = await db.query(
+        `SELECT u.id, u.gitea_login
+         FROM quest_completions qc
+         JOIN users u ON u.id = qc.user_id
+         WHERE qc.quest_id = $1
+           AND u.id IS DISTINCT FROM $2
+           AND u.gitea_login IS NOT NULL
+         ORDER BY (SELECT max(ra.assigned_at) FROM review_assignments ra WHERE ra.reviewer_user_id = u.id)
+                  ASC NULLS FIRST,
+                  qc.completed_at, u.id
+         LIMIT 1
+         FOR UPDATE OF u SKIP LOCKED`,
+        [questId, authorUserId],
+      );
+      return rows[0] ?? null;
+    },
+
+    async findAdminUser() {
+      const { rows } = await db.query(
+        `SELECT id, gitea_login FROM users WHERE role = 'admin' AND gitea_login IS NOT NULL ORDER BY id LIMIT 1`,
+      );
+      return rows[0] ?? null;
+    },
+
+    // Returns true if this is a new assignment (a reopened PR keeps its old reviewer row).
+    async assignReviewer(prId, reviewerUserId) {
+      const { rowCount } = await db.query(
+        `INSERT INTO review_assignments (pr_id, reviewer_user_id)
+         VALUES ($1, $2)
+         ON CONFLICT (pr_id, reviewer_user_id) DO NOTHING`,
+        [prId, reviewerUserId],
+      );
+      return rowCount === 1;
+    },
+
+    async hasActiveAssignment(prId) {
+      const { rows } = await db.query(
+        `SELECT 1 FROM review_assignments WHERE pr_id = $1 AND status <> 'dismissed' LIMIT 1`,
+        [prId],
+      );
+      return rows.length > 0;
     },
 
     // When a PR closes, record the outcome against every AI review on it.
