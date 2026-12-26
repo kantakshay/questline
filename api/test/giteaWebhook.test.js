@@ -11,7 +11,11 @@ const silentLogger = { error() {}, warn() {}, log() {} };
 function createFakeDb() {
   const state = {
     deliveries: new Map(),
-    users: [{ id: 1, gitea_login: 'priya', role: 'student', experience_level: 'senior' }],
+    users: [
+      { id: 1, gitea_login: 'priya', role: 'student', experience_level: 'senior' },
+      { id: 2, gitea_login: 'ravi', role: 'student', experience_level: 'junior' },
+      { id: 9, gitea_login: 'kant_akshay', role: 'admin', experience_level: 'senior' },
+    ],
     enrollments: [
       { id: 10, quest_id: 5, user_id: 2, status: 'in_progress', repo_full_name: 'ravi/quest-todo-app' },
     ],
@@ -19,6 +23,9 @@ function createFakeDb() {
     reviewComments: [],
     completedAssignments: [],
     finalOutcomes: [],
+    completions: [], // { user_id, quest_id }
+    assignments: [], // { pr_id, reviewer_user_id, status }
+    graduates: [], // { questId, user } returned by pickGraduateReviewer, in order
     failNextDispatch: false,
   };
 
@@ -73,17 +80,39 @@ function createFakeDb() {
     async recordFinalOutcome(prId, outcome, sha) {
       state.finalOutcomes.push({ prId, outcome, sha });
     },
+    async recordCompletion({ enrollmentId, prId }) {
+      const e = state.enrollments.find((x) => x.id === enrollmentId);
+      if (state.completions.some((c) => c.user_id === e.user_id && c.quest_id === e.quest_id)) return false;
+      state.completions.push({ user_id: e.user_id, quest_id: e.quest_id, pr_id: prId });
+      return true;
+    },
+    async pickGraduateReviewer(questId, authorUserId) {
+      return state.graduates.find((g) => g.questId === questId && g.user.id !== authorUserId)?.user ?? null;
+    },
+    async findAdminUser() {
+      return state.users.find((u) => u.role === 'admin') ?? null;
+    },
+    async assignReviewer(prId, reviewerUserId) {
+      if (state.assignments.some((a) => a.pr_id === prId && a.reviewer_user_id === reviewerUserId))
+        return false;
+      state.assignments.push({ pr_id: prId, reviewer_user_id: reviewerUserId, status: 'assigned' });
+      return true;
+    },
+    async hasActiveAssignment(prId) {
+      return state.assignments.some((a) => a.pr_id === prId && a.status !== 'dismissed');
+    },
   });
 
   return { state, makeStore, withTransaction: (fn) => fn({}) };
 }
 
-async function startServer(db, overrides = {}, logger = silentLogger) {
+async function startServer(db, overrides = {}, logger = silentLogger, deps = {}) {
   const app = createApp({
     config: { giteaWebhookSecret: SECRET, giteaAdminLogin: 'kant_akshay', ...overrides },
     withTransaction: db.withTransaction,
     makeStore: db.makeStore,
     logger,
+    ...deps,
   });
   const server = app.listen(0);
   await new Promise((r) => server.once('listening', r));
@@ -364,6 +393,296 @@ test('a new push does not reset an approved PR back to awaiting review', async (
   });
   await send(url, 'pull_request', prPayload('synchronized', { head: { ref: 'feature', sha: 'ccc333' } }));
   assert.equal(db.state.prs[0].review_status, 'approved');
+});
+
+test("the author's own comment (a reply) is recorded but is not a review: no status change, no assignment completed", async (t) => {
+  const db = createFakeDb();
+  const { server, url } = await startServer(db);
+  t.after(() => server.close());
+
+  await send(url, 'pull_request', prPayload('opened'));
+  const author = prPayload('reviewed').pull_request.user.login;
+  const res = await send(url, 'pull_request_comment', {
+    ...prPayload('reviewed'),
+    sender: { login: author.toUpperCase() }, // logins compare case-insensitively
+    review: { type: 'pull_request_review_comment', content: 'Fixed it, thanks!' },
+  });
+  assert.match((await res.json()).detail, /author reply/);
+  assert.equal(db.state.prs[0].review_status, 'awaiting_review', 'a reply does not start the review');
+  assert.deepEqual(
+    db.state.reviewComments.map((c) => [c.kind, c.body]),
+    [['comment', 'Fixed it, thanks!']],
+  );
+  assert.deepEqual(db.state.completedAssignments, []);
+
+  // Even an "approve"-typed event from the author (Gitea's own UI blocks this) can't approve.
+  await send(url, 'pull_request_approved', {
+    ...prPayload('reviewed'),
+    sender: { login: author },
+    review: { type: 'pull_request_review_approved', content: 'lgtm me' },
+  });
+  assert.equal(db.state.prs[0].review_status, 'awaiting_review');
+  assert.equal(db.state.reviewComments.at(-1).kind, 'comment');
+});
+
+test("a reviewer's comment still moves the PR to in_review and completes their assignment", async (t) => {
+  const db = createFakeDb();
+  const { server, url } = await startServer(db);
+  t.after(() => server.close());
+  await send(url, 'pull_request', prPayload('opened'));
+  await send(url, 'pull_request_comment', {
+    ...prPayload('reviewed'),
+    sender: { login: 'priya' },
+    review: { type: 'pull_request_review_comment', content: 'Question on line 3' },
+  });
+  assert.equal(db.state.prs[0].review_status, 'in_review');
+  assert.equal(db.state.completedAssignments.length, 1);
+});
+
+// ---------- Real Gitea event names (bug found in end-to-end testing) ----------
+
+test('real Gitea review headers (pull_request_rejected / _approved / _comment) are processed', async (t) => {
+  const db = createFakeDb();
+  const { server, url } = await startServer(db);
+  t.after(() => server.close());
+
+  await send(url, 'pull_request', prPayload('opened'));
+  const review = (type, content) => ({
+    ...prPayload('reviewed'),
+    sender: { login: 'priya' },
+    review: { type, content },
+  });
+
+  let res = await send(url, 'pull_request_rejected', review('pull_request_review_rejected', 'Fix it'));
+  assert.equal((await res.json()).status, 'processed');
+  assert.equal(db.state.prs[0].review_status, 'changes_requested');
+
+  res = await send(url, 'pull_request_comment', review('pull_request_review_comment', 'Hmm'));
+  assert.equal((await res.json()).status, 'processed');
+
+  res = await send(url, 'pull_request_approved', review('pull_request_review_approved', 'LGTM'));
+  assert.equal((await res.json()).status, 'processed');
+  assert.equal(db.state.prs[0].review_status, 'approved');
+  assert.deepEqual(
+    db.state.reviewComments.map((c) => c.kind),
+    ['request_changes', 'comment', 'approve'],
+  );
+});
+
+test('inherited object names as event headers are ignored, not dispatched', async (t) => {
+  const db = createFakeDb();
+  const { server, url } = await startServer(db);
+  t.after(() => server.close());
+  for (const event of ['constructor', 'toString', '__proto__']) {
+    const res = await send(url, event, prPayload('reviewed'));
+    assert.equal((await res.json()).status, 'ignored', event);
+  }
+  assert.equal(db.state.prs.length, 0);
+});
+
+// ---------- M5: completions ----------
+
+test('a merged quest PR records one completion; a redelivered merge (new delivery id) adds none', async (t) => {
+  const db = createFakeDb();
+  const { server, url } = await startServer(db);
+  t.after(() => server.close());
+
+  await send(url, 'pull_request', prPayload('opened'));
+  const merged = prPayload('closed', { merged: true, merged_by: { login: 'kant_akshay' } });
+  await send(url, 'pull_request', merged);
+  await send(url, 'pull_request', merged); // a different delivery id: dedupe can't catch it, the store must
+  assert.deepEqual(db.state.completions, [{ user_id: 2, quest_id: 5, pr_id: 1 }]);
+});
+
+test('closing without merge, or merging a non-quest PR, awards nothing', async (t) => {
+  const db = createFakeDb();
+  const { server, url } = await startServer(db);
+  t.after(() => server.close());
+
+  await send(url, 'pull_request', prPayload('closed'));
+  const other = prPayload('closed', { id: 901, merged: true, merged_by: { login: 'kant_akshay' } });
+  other.repository.full_name = 'kant_akshay/test-repo';
+  await send(url, 'pull_request', other);
+  assert.equal(db.state.completions.length, 0);
+});
+
+// ---------- M6: graduated reviewers ----------
+
+function fakeGitea({ failComment = false, failGrant = false } = {}) {
+  const comments = [];
+  const grants = [];
+  const order = []; // what ran, in order
+  return {
+    comments,
+    grants,
+    order,
+    isConfigured: true,
+    async addCollaborator(owner, name, login, permission) {
+      order.push('grant');
+      if (failGrant) throw new Error('gitea down');
+      grants.push({ owner, name, login, permission });
+    },
+    async commentOnPullRequest(owner, name, number, body) {
+      order.push('comment');
+      if (failComment) throw new Error('gitea down');
+      comments.push({ owner, name, number, body });
+    },
+  };
+}
+
+// ---------- private repos: reviewers get read access ----------
+
+test('a graduate reviewer gets READ access to the private repo, before the comment mentions them', async (t) => {
+  const db = createFakeDb();
+  db.state.graduates.push({ questId: 5, user: { id: 1, gitea_login: 'priya' } });
+  const gitea = fakeGitea();
+  const { server, url } = await startServer(db, {}, silentLogger, { giteaApi: gitea });
+  t.after(() => server.close());
+
+  await send(url, 'pull_request', prPayload('opened'));
+  assert.deepEqual(gitea.grants, [
+    { owner: 'ravi', name: 'quest-todo-app', login: 'priya', permission: 'read' },
+  ]);
+  assert.deepEqual(gitea.order, ['grant', 'comment']);
+});
+
+test('the admin fallback reviewer gets no grant (site admins see every repo already)', async (t) => {
+  const db = createFakeDb();
+  const gitea = fakeGitea();
+  const { server, url } = await startServer(db, {}, silentLogger, { giteaApi: gitea });
+  t.after(() => server.close());
+
+  await send(url, 'pull_request', prPayload('opened'));
+  assert.equal(db.state.assignments.length, 1);
+  assert.deepEqual(gitea.grants, []);
+  assert.deepEqual(gitea.order, ['comment']);
+});
+
+test('a reopened PR (reviewer kept) and non-quest PRs grant nothing', async (t) => {
+  const db = createFakeDb();
+  db.state.graduates.push({ questId: 5, user: { id: 1, gitea_login: 'priya' } });
+  const gitea = fakeGitea();
+  const { server, url } = await startServer(db, {}, silentLogger, { giteaApi: gitea });
+  t.after(() => server.close());
+
+  await send(url, 'pull_request', prPayload('opened'));
+  await send(url, 'pull_request', prPayload('closed'));
+  await send(url, 'pull_request', prPayload('reopened'));
+  const other = prPayload('opened', { id: 902 });
+  other.repository.full_name = 'kant_akshay/test-repo';
+  await send(url, 'pull_request', other);
+  assert.equal(gitea.grants.length, 1, 'only the first assignment granted access');
+});
+
+test('a failed grant is logged, the comment is still posted and the webhook succeeds', async (t) => {
+  const db = createFakeDb();
+  db.state.graduates.push({ questId: 5, user: { id: 1, gitea_login: 'priya' } });
+  const warnings = [];
+  const logger = { ...silentLogger, warn: (m) => warnings.push(m) };
+  const gitea = fakeGitea({ failGrant: true });
+  const { server, url } = await startServer(db, {}, logger, { giteaApi: gitea });
+  t.after(() => server.close());
+
+  const res = await send(url, 'pull_request', prPayload('opened'));
+  assert.equal(res.status, 200);
+  assert.equal(gitea.comments.length, 1);
+  assert.match(warnings[0], /grantRead on ravi\/quest-todo-app failed/);
+});
+
+test('opened quest PR: a graduate of the quest is assigned and a comment is posted after commit', async (t) => {
+  const db = createFakeDb();
+  db.state.graduates.push({ questId: 5, user: { id: 1, gitea_login: 'priya' } });
+  const gitea = fakeGitea();
+  const { server, url } = await startServer(db, {}, silentLogger, { giteaApi: gitea });
+  t.after(() => server.close());
+
+  const res = await send(url, 'pull_request', prPayload('opened'));
+  const body = await res.json();
+  assert.equal(body.status, 'processed');
+  assert.equal('effects' in body, false, 'internal effects are not echoed to Gitea');
+  assert.deepEqual(db.state.assignments, [{ pr_id: 1, reviewer_user_id: 1, status: 'assigned' }]);
+  assert.equal(gitea.comments.length, 1);
+  assert.deepEqual(
+    { owner: gitea.comments[0].owner, name: gitea.comments[0].name, number: gitea.comments[0].number },
+    { owner: 'ravi', name: 'quest-todo-app', number: 3 },
+  );
+  assert.match(gitea.comments[0].body, /@priya \(a graduate of this mission\)/);
+  assert.match(gitea.comments[0].body, /AI review: pending/);
+});
+
+test('no graduates yet: the admin is assigned as fallback', async (t) => {
+  const db = createFakeDb();
+  const gitea = fakeGitea();
+  const { server, url } = await startServer(db, {}, silentLogger, { giteaApi: gitea });
+  t.after(() => server.close());
+
+  await send(url, 'pull_request', prPayload('opened'));
+  assert.deepEqual(db.state.assignments, [{ pr_id: 1, reviewer_user_id: 9, status: 'assigned' }]);
+  assert.match(gitea.comments[0].body, /@kant_akshay \(mission control: no graduates/);
+});
+
+test('the author is never assigned to their own PR (not even the admin as fallback)', async (t) => {
+  const db = createFakeDb();
+  db.state.enrollments[0].user_id = 9;
+  const gitea = fakeGitea();
+  const { server, url } = await startServer(db, {}, silentLogger, { giteaApi: gitea });
+  t.after(() => server.close());
+
+  const payload = prPayload('opened', { user: { id: 9, login: 'kant_akshay' } });
+  await send(url, 'pull_request', payload);
+  assert.equal(db.state.assignments.length, 0);
+  assert.equal(gitea.comments.length, 0);
+});
+
+test('reopening a PR keeps its reviewer and does not comment again', async (t) => {
+  const db = createFakeDb();
+  const gitea = fakeGitea();
+  const { server, url } = await startServer(db, {}, silentLogger, { giteaApi: gitea });
+  t.after(() => server.close());
+
+  await send(url, 'pull_request', prPayload('opened'));
+  await send(url, 'pull_request', prPayload('closed'));
+  await send(url, 'pull_request', prPayload('reopened'));
+  assert.equal(db.state.assignments.length, 1);
+  assert.equal(gitea.comments.length, 1);
+});
+
+test('PRs in non-quest repos get no auto-assignment', async (t) => {
+  const db = createFakeDb();
+  const gitea = fakeGitea();
+  const { server, url } = await startServer(db, {}, silentLogger, { giteaApi: gitea });
+  t.after(() => server.close());
+
+  const payload = prPayload('opened');
+  payload.repository.full_name = 'kant_akshay/test-repo';
+  await send(url, 'pull_request', payload);
+  assert.equal(db.state.assignments.length, 0);
+  assert.equal(gitea.comments.length, 0);
+});
+
+test('a failed Gitea comment is logged but the webhook still succeeds (the DB change is committed)', async (t) => {
+  const db = createFakeDb();
+  const warnings = [];
+  const logger = { ...silentLogger, warn: (m) => warnings.push(m) };
+  const { server, url } = await startServer(db, {}, logger, { giteaApi: fakeGitea({ failComment: true }) });
+  t.after(() => server.close());
+
+  const res = await send(url, 'pull_request', prPayload('opened'));
+  assert.equal(res.status, 200);
+  assert.equal(db.state.assignments.length, 1);
+  assert.match(warnings[0], /comment on ravi\/quest-todo-app failed/);
+});
+
+test('when the transaction fails, no Gitea comment is posted (effects only run after commit)', async (t) => {
+  const db = createFakeDb();
+  db.state.failNextDispatch = true;
+  const gitea = fakeGitea();
+  const { server, url } = await startServer(db, {}, silentLogger, { giteaApi: gitea });
+  t.after(() => server.close());
+
+  const res = await send(url, 'pull_request', prPayload('opened'));
+  assert.equal(res.status, 500);
+  assert.equal(gitea.comments.length, 0);
 });
 
 test('a review on an already merged PR is stored but does not change its status', async (t) => {

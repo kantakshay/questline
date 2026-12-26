@@ -6,7 +6,39 @@ const { dispatchGiteaEvent } = require('./giteaHandlers');
 // Verifies the signature against the raw body, drops redeliveries, then applies
 // the event inside one transaction. If handling fails the transaction (including
 // the delivery record) rolls back and we return 500, so a Gitea redelivery retries it.
-function createGiteaWebhookRouter({ secret, adminLogin, withTransaction, makeStore, logger = console }) {
+//
+// Side effects in Gitea (e.g. the "reviewer assigned" PR comment) run only AFTER the
+// transaction commits. Calling Gitea inside the transaction would hold a DB connection open
+// during a slow HTTP call, and a rollback can't un-post a comment. They are best-effort: a
+// failed effect is logged, but the event itself is already safely recorded.
+// A failed reviewer grant is repaired later: the PR review API grants on demand, and
+// `npm run gitea:sync-access` fixes every repo in one go.
+const EFFECTS = {
+  grantRead: (gitea, e) => gitea.addCollaborator(e.owner, e.name, e.login, 'read'),
+  comment: (gitea, e) => gitea.commentOnPullRequest(e.owner, e.name, e.number, e.body),
+};
+
+async function runEffects(effects, giteaApi, logger) {
+  if (!giteaApi?.isConfigured) return;
+  for (const effect of effects ?? []) {
+    const run = EFFECTS[effect.type];
+    if (!run) continue;
+    try {
+      await run(giteaApi, effect);
+    } catch (err) {
+      logger.warn(`Effect ${effect.type} on ${effect.owner}/${effect.name} failed: ${err.message}`);
+    }
+  }
+}
+
+function createGiteaWebhookRouter({
+  secret,
+  adminLogin,
+  withTransaction,
+  makeStore,
+  giteaApi = null,
+  logger = console,
+}) {
   const router = express.Router();
 
   router.post('/', express.raw({ type: () => true, limit: '5mb' }), async (req, res) => {
@@ -48,7 +80,9 @@ function createGiteaWebhookRouter({ secret, adminLogin, withTransaction, makeSto
         await store.finishDelivery(deliveryId, outcome.status, outcome.detail);
         return outcome;
       });
-      return res.status(200).json(result);
+      const { effects, ...summary } = result;
+      await runEffects(effects, giteaApi, logger);
+      return res.status(200).json(summary);
     } catch (err) {
       logger.error(`Gitea webhook ${deliveryId} (${event}) failed:`, err);
       return res.status(500).json({ error: 'failed to process webhook' });
@@ -58,4 +92,4 @@ function createGiteaWebhookRouter({ secret, adminLogin, withTransaction, makeSto
   return router;
 }
 
-module.exports = { createGiteaWebhookRouter };
+module.exports = { createGiteaWebhookRouter, runEffects };

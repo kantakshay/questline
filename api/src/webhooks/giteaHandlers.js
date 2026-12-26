@@ -1,9 +1,16 @@
 // Turns Gitea webhook payloads into Questline state changes.
 // Each handler returns { status: 'processed' | 'ignored', detail }.
 
+// Review events. Gitea's X-Gitea-Event header uses the SHORT names (pull_request_approved,
+// pull_request_rejected, pull_request_comment), while the payload's review.type and the
+// webhook settings use the long pull_request_review_* names. Found by testing against a real
+// Gitea 1.22: the long-name-only version silently ignored every real review. Accept both.
 const REVIEW_EVENT_KINDS = {
+  pull_request_approved: 'approve',
   pull_request_review_approved: 'approve',
+  pull_request_rejected: 'request_changes',
   pull_request_review_rejected: 'request_changes',
+  pull_request_comment: 'comment',
   pull_request_review_comment: 'comment',
 };
 
@@ -31,17 +38,67 @@ async function syncPullRequest(store, payload) {
     baseRef: pr.base?.ref ?? '',
     openedAt: pr.created_at ?? null,
   });
-  return { row, enrollment };
+  return { row, enrollment, author };
+}
+
+// M6: who reviews this quest PR? A graduate of the quest (someone whose PR for it was
+// merged), or the admin when there is none yet. Junior/senior doesn't matter: having
+// completed the mission is what earns review rights.
+// Returns side effects to run AFTER the transaction commits, in order:
+//   1. give the reviewer READ access (mission repos are private), unless they're the admin,
+//      who is a Gitea site admin and sees every repo anyway
+//   2. the "Mission debrief started" comment (its @mention links to a PR they can now open)
+async function assignReviewer(store, { row, enrollment, author, payload, adminLogin }) {
+  if (!enrollment) return []; // not a quest repo: no auto-assignment
+  if (await store.hasActiveAssignment(row.id)) return []; // reopened: keep the existing reviewer
+
+  let reviewer = await store.pickGraduateReviewer(enrollment.quest_id, author?.id ?? null);
+  let viaFallback = false;
+  if (!reviewer) {
+    const admin = await store.findAdminUser();
+    // The admin never reviews their own PR.
+    if (admin && admin.id !== author?.id) {
+      reviewer = admin;
+      viaFallback = true;
+    }
+  }
+  if (!reviewer) return [];
+
+  const isNew = await store.assignReviewer(row.id, reviewer.id);
+  if (!isNew) return [];
+
+  const [owner, name] = payload.repository.full_name.split('/');
+  const who = viaFallback
+    ? `@${reviewer.gitea_login} (mission control: no graduates of this quest yet)`
+    : `@${reviewer.gitea_login} (a graduate of this mission)`;
+  const isAdmin = adminLogin && reviewer.gitea_login?.toLowerCase() === adminLogin.toLowerCase();
+  const grant =
+    reviewer.gitea_login && !isAdmin
+      ? // Never the author (pickGraduateReviewer excludes them), so this can't downgrade
+        // the student's own 'write' access to 'read'.
+        [{ type: 'grantRead', owner, name, login: reviewer.gitea_login }]
+      : [];
+  return [
+    ...grant,
+    {
+      type: 'comment',
+      owner,
+      name,
+      number: payload.pull_request.number,
+      // AI reviewer hook: Phase 2 replaces "pending" with a real advisory review.
+      body: `🛰️ **Mission debrief started.** Field reviewer assigned: ${who}.\n\nQuestline AI review: pending.`,
+    },
+  ];
 }
 
 async function handlePullRequest(store, payload, { adminLogin, logger }) {
   const { action } = payload;
   const pr = payload.pull_request;
-  const { row, enrollment } = await syncPullRequest(store, payload);
+  const { row, enrollment, author } = await syncPullRequest(store, payload);
 
   switch (action) {
     case 'opened':
-    case 'reopened':
+    case 'reopened': {
       await store.updatePullRequest(row.id, {
         state: 'open',
         reviewStatus: 'awaiting_review',
@@ -50,8 +107,9 @@ async function handlePullRequest(store, payload, { adminLogin, logger }) {
         mergedByLogin: null,
       });
       if (enrollment) await store.setEnrollmentStatus(enrollment.id, 'in_review');
-      // AI reviewer hook: enqueue an advisory review for (row.id, pr.head.sha) here.
-      return { status: 'processed', detail: `PR #${pr.number} queued for review` };
+      const effects = await assignReviewer(store, { row, enrollment, author, payload, adminLogin });
+      return { status: 'processed', detail: `PR #${pr.number} queued for review`, effects };
+    }
 
     case 'synchronized':
       // New commits pushed. If a reviewer had asked for changes, put it back in the queue.
@@ -74,7 +132,11 @@ async function handlePullRequest(store, payload, { adminLogin, logger }) {
           mergedAt: pr.merged_at ?? new Date().toISOString(),
           closedAt: pr.closed_at ?? new Date().toISOString(),
         });
-        if (enrollment) await store.setEnrollmentStatus(enrollment.id, 'merged');
+        if (enrollment) {
+          await store.setEnrollmentStatus(enrollment.id, 'merged');
+          // M5: mission complete → XP and graduate status (once, even on redelivery).
+          await store.recordCompletion({ enrollmentId: enrollment.id, prId: row.id });
+        }
         await store.recordFinalOutcome(row.id, 'merged', headSha);
         if (adminLogin && mergedBy && mergedBy.toLowerCase() !== adminLogin.toLowerCase()) {
           logger.warn(`PR ${payload.repository.full_name}#${pr.number} merged by ${mergedBy}, not the admin`);
@@ -96,21 +158,30 @@ async function handlePullRequest(store, payload, { adminLogin, logger }) {
 }
 
 async function handlePullRequestReview(store, event, payload) {
-  const kind = REVIEW_EVENT_KINDS[payload.review?.type] ?? REVIEW_EVENT_KINDS[event];
+  const type = payload.review?.type;
+  const kind =
+    (Object.hasOwn(REVIEW_EVENT_KINDS, type) ? REVIEW_EVENT_KINDS[type] : null) ?? REVIEW_EVENT_KINDS[event];
   if (!kind) return { status: 'ignored', detail: `review type "${payload.review?.type}" not handled` };
 
   const { row, enrollment } = await syncPullRequest(store, payload);
   const reviewerLogin = payload.sender?.login ?? null;
   const reviewer = await store.findUserByGiteaLogin(reviewerLogin);
+  // The PR's author replying to feedback ("Fixed!") is part of the conversation, not a review:
+  // record it, but don't let it start the review, complete anyone's assignment or set a verdict.
+  const authorLogin = payload.pull_request.user?.login;
+  const isAuthor = Boolean(
+    reviewerLogin && authorLogin && reviewerLogin.toLowerCase() === authorLogin.toLowerCase(),
+  );
 
   await store.insertReviewComment({
     prId: row.id,
     authorUserId: reviewer?.id ?? null,
     authorLogin: reviewerLogin,
-    kind,
+    kind: isAuthor ? 'comment' : kind,
     body: payload.review?.content ?? '',
     headSha: payload.pull_request.head?.sha ?? row.head_sha,
   });
+  if (isAuthor) return { status: 'processed', detail: `author reply by ${reviewerLogin} on PR #${row.id}` };
   if (reviewer) await store.completeAssignment(row.id, reviewer.id);
 
   if (row.state === 'open') {
@@ -131,8 +202,9 @@ async function dispatchGiteaEvent(store, event, payload, options) {
     return { status: 'ignored', detail: `event "${event}" has no pull request` };
   }
   if (event === 'pull_request') return handlePullRequest(store, payload, options);
-  if (event.startsWith('pull_request_review')) return handlePullRequestReview(store, event, payload);
+  // Object.hasOwn, not `in`: `"constructor" in {}` is true (inherited), hasOwn is not.
+  if (Object.hasOwn(REVIEW_EVENT_KINDS, event)) return handlePullRequestReview(store, event, payload);
   return { status: 'ignored', detail: `event "${event}" not handled` };
 }
 
-module.exports = { dispatchGiteaEvent };
+module.exports = { dispatchGiteaEvent, assignReviewer };
