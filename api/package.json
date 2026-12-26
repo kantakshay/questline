@@ -8,7 +8,10 @@
     "start": "node src/index.js",
     "migrate": "node src/db/scripts/migrate.js",
     "seed": "node src/db/scripts/seed.js",
+    "gitea:bootstrap": "node src/db/scripts/bootstrapGitea.js",
+    "gitea:sync-access": "node src/db/scripts/syncRepoAccess.js",
     "test": "node --test test/",
+    "test:integration": "node --test test/integration/",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check ."

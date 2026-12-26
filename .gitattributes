@@ -1,0 +1,20 @@
+# Line endings: store and check out every text file with LF, on every OS.
+# Prettier enforces `endOfLine: lf`, and Railway/Vercel build on Linux, so the
+# working copy must match what's in the repo no matter what core.autocrlf says.
+* text=auto eol=lf
+
+# Windows-only scripts need CRLF to run correctly.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary files: never touch their bytes or try to diff them as text.
+*.png  binary
+*.jpg  binary
+*.jpeg binary
+*.gif  binary
+*.webp binary
+*.ico  binary
+*.woff binary
+*.woff2 binary
+*.pdf  binary
