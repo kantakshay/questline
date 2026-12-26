@@ -11,7 +11,13 @@ function TopNav({ username, onLogout }) {
       <div className="topnav-logo">
         <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
           <rect x="1.5" y="2.5" width="17" height="15" rx="2.5" stroke="var(--accent)" strokeWidth="1.5" />
-          <path d="M5 7.5l3 2.5-3 2.5" stroke="var(--accent)" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+          <path
+            d="M5 7.5l3 2.5-3 2.5"
+            stroke="var(--accent)"
+            strokeWidth="1.4"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
           <path d="M11 12.5h4" stroke="var(--accent)" strokeWidth="1.4" strokeLinecap="round" />
         </svg>
         <span>
@@ -26,10 +32,9 @@ function TopNav({ username, onLogout }) {
         <NavLink to="/quests" className={navClass}>
           Quest board
         </NavLink>
-        <span className="topnav-link topnav-link-soon" aria-disabled="true">
-          Review Queue
-          <span className="topnav-soon-tag">soon</span>
-        </span>
+        <NavLink to="/reviews" className={navClass}>
+          Reviews
+        </NavLink>
       </nav>
 
       <div className="topnav-spacer" />

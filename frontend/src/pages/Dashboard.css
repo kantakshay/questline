@@ -122,6 +122,10 @@
   color: var(--accent);
 }
 
+.dashboard-link {
+  color: var(--accent);
+}
+
 .quest-list {
   display: flex;
   flex-direction: column;

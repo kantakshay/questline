@@ -197,6 +197,12 @@
   font-weight: 600;
   cursor: pointer;
   border: 1px solid transparent;
+  display: inline-block;
+  text-decoration: none; /* links styled as buttons */
+}
+
+.quest-card .copy-command {
+  margin-bottom: 14px;
 }
 
 .quest-btn-ghost {

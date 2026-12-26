@@ -23,8 +23,8 @@ function Login({ errorCode }) {
         </div>
         <h1 className="login-title">Your missions are waiting.</h1>
         <p className="login-sub">
-          Clone real repos, ship pull requests, and get reviewed by your crew. Sign in with your
-          Questline Git account to begin.
+          Clone real repos, ship pull requests, and get reviewed by your crew. Sign in with your Questline Git account
+          to begin.
         </p>
 
         {error && (

@@ -6,7 +6,7 @@ import * as api from '../api/client';
 
 vi.mock('../api/client', async (importOriginal) => {
   const actual = await importOriginal();
-  return { ...actual, getQuest: vi.fn() };
+  return { ...actual, getQuest: vi.fn(), startMission: vi.fn() };
 });
 
 const FIRST = {
@@ -19,6 +19,14 @@ const FIRST = {
   briefing: 'Agent, decode the log.\n\nOBJECTIVES\n1. Run it.',
 };
 const RELAY = { ...FIRST, slug: 'relay-station', title: 'Relay Station', difficulty: 'intermediate', xp: 250 };
+const MISSION = {
+  questSlug: 'first-contact',
+  status: 'in_progress',
+  repoFullName: 'questline-missions/first-contact-ravi',
+  repoUrl: 'http://gitea.test/questline-missions/first-contact-ravi',
+  cloneUrl: 'http://gitea.test/questline-missions/first-contact-ravi.git',
+  pullRequest: null,
+};
 
 // Renders the page the same way App does: as the element of the /quests/:slug route.
 // The extra links let a test change the URL while the page stays mounted.
@@ -59,13 +67,71 @@ describe('QuestDetail', () => {
     expect(screen.getByText('Backend track')).toBeTruthy();
   });
 
-  it('shows Start mission disabled until enrollment exists, and links back to the board', async () => {
-    api.getQuest.mockResolvedValue(FIRST);
+  it('shows an enabled Start mission button when you have not started, and links back to the board', async () => {
+    api.getQuest.mockResolvedValue({ ...FIRST, enrollment: null });
     renderAt('/quests/first-contact');
 
     const start = await screen.findByRole('button', { name: 'Start mission' });
-    expect(start.disabled).toBe(true);
+    expect(start.disabled).toBe(false);
     expect(screen.getByRole('link', { name: /Quest board/ }).getAttribute('href')).toBe('/quests');
+  });
+
+  it('Start mission creates your repo and swaps the button for your clone command', async () => {
+    api.getQuest.mockResolvedValue({ ...FIRST, enrollment: null });
+    api.startMission.mockResolvedValue(MISSION);
+    renderAt('/quests/first-contact');
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Start mission' }));
+    expect(await screen.findByText(`git clone ${MISSION.cloneUrl}`)).toBeTruthy();
+    expect(api.startMission).toHaveBeenCalledWith('first-contact');
+    expect(screen.queryByRole('button', { name: 'Start mission' })).toBeNull();
+    expect(screen.getByRole('link', { name: MISSION.repoFullName }).getAttribute('href')).toBe(MISSION.repoUrl);
+  });
+
+  it('while launching, the button is disabled so a double-click sends one request', async () => {
+    api.getQuest.mockResolvedValue({ ...FIRST, enrollment: null });
+    let finish;
+    api.startMission.mockReturnValue(
+      new Promise((r) => {
+        finish = r;
+      }),
+    );
+    renderAt('/quests/first-contact');
+    const start = await screen.findByRole('button', { name: 'Start mission' });
+    fireEvent.click(start);
+    fireEvent.click(start);
+    expect(screen.getByRole('button', { name: 'Launching…' }).disabled).toBe(true);
+    expect(api.startMission).toHaveBeenCalledTimes(1);
+    await act(async () => finish(MISSION));
+  });
+
+  it('a failed launch shows the server message and lets you try again', async () => {
+    api.getQuest.mockResolvedValue({ ...FIRST, enrollment: null });
+    api.startMission.mockRejectedValue(new api.ApiError(502, "mission control couldn't create your repo"));
+    renderAt('/quests/first-contact');
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Start mission' }));
+    expect((await screen.findByRole('alert')).textContent).toBe("mission control couldn't create your repo");
+    expect(screen.getByRole('button', { name: 'Start mission' }).disabled).toBe(false);
+  });
+
+  it('an already-started mission shows status, clone command and the PR link instead of Start', async () => {
+    api.getQuest.mockResolvedValue({
+      ...FIRST,
+      enrollment: {
+        ...MISSION,
+        status: 'changes_requested',
+        pullRequest: { number: 2, url: 'http://gitea.test/pr/2', state: 'open', reviewStatus: 'changes_requested' },
+      },
+    });
+    renderAt('/quests/first-contact');
+
+    expect(await screen.findByText('Changes requested', { selector: 'span' })).toBeTruthy();
+    expect(screen.getByText(`git clone ${MISSION.cloneUrl}`)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Pull request #2' }).getAttribute('href')).toBe(
+      '/prs/questline-missions/first-contact-ravi/2',
+    );
+    expect(screen.queryByRole('button', { name: 'Start mission' })).toBeNull();
   });
 
   it('shows "No such mission" for an unknown or unpublished quest (404)', async () => {

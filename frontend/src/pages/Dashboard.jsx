@@ -1,48 +1,22 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router';
 import QuestCard from '../components/QuestCard';
+import { getMyProgress, listMyMissions } from '../api/client';
+import { isActive } from '../missions/status';
 import './Dashboard.css';
-
-const SAMPLE_QUESTS = [
-  {
-    id: 1,
-    title: 'Build a Todo App',
-    repoSlug: 'quest-todo-app',
-    difficulty: 'beginner',
-    status: 'in_progress',
-    pushedAgo: '2h ago',
-    cloneUrl: 'git clone https://git.questline.io/akshay/quest-todo-app',
-    tags: ['HTML', 'CSS', 'JavaScript'],
-  },
-  {
-    id: 2,
-    title: 'Build a REST API',
-    repoSlug: 'quest-rest-api',
-    difficulty: 'intermediate',
-    status: 'in_review',
-    pushedAgo: '5h ago',
-    tags: ['Node.js', 'Express', 'REST'],
-    pr: { number: 3, badge: 'CHANGES REQUESTED', reviewer: 'priya', commentsCount: 2 },
-  },
-  {
-    id: 3,
-    title: 'Build a CRUD App',
-    status: 'merged',
-    mergedAgo: '2 days ago',
-  },
-];
+import './QuestBoard.css';
 
 const FILTERS = [
-  { key: 'all', label: 'All' },
-  { key: 'in_progress', label: 'In Progress' },
-  { key: 'in_review', label: 'In Review' },
-  { key: 'merged', label: 'Done' },
+  { key: 'all', label: 'All', match: () => true },
+  { key: 'active', label: 'In Progress', match: isActive },
+  { key: 'in_review', label: 'In Review', match: (m) => m.status === 'in_review' },
+  { key: 'merged', label: 'Done', match: (m) => m.status === 'merged' },
 ];
 
-function StatTile({ label, value, valueColor, sublabel, icon }) {
+function StatTile({ label, value, valueColor, sublabel }) {
   return (
     <div className="stat-tile">
       <div className="stat-tile-head">
-        {icon}
         <span className="stat-tile-label">{label}</span>
       </div>
       <div className="stat-tile-value" style={{ color: valueColor }}>
@@ -54,13 +28,32 @@ function StatTile({ label, value, valueColor, sublabel, icon }) {
 }
 
 function Dashboard({ username }) {
+  const [status, setStatus] = useState('loading');
+  const [missions, setMissions] = useState([]);
+  const [progress, setProgress] = useState(null);
   const [filter, setFilter] = useState('all');
+  const [attempt, setAttempt] = useState(0);
 
-  const quests = filter === 'all' ? SAMPLE_QUESTS : SAMPLE_QUESTS.filter((q) => q.status === filter);
+  useEffect(() => {
+    let cancelled = false;
+    setStatus('loading');
+    // Two independent requests, in parallel: the page waits for the slower one, not the sum.
+    Promise.all([listMyMissions(), getMyProgress()])
+      .then(([myMissions, myProgress]) => {
+        if (cancelled) return;
+        setMissions(myMissions);
+        setProgress(myProgress);
+        setStatus('ready');
+      })
+      .catch(() => {
+        if (!cancelled) setStatus('error');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [attempt]);
 
-  const activeCount = SAMPLE_QUESTS.filter((q) => q.status === 'in_progress').length;
-  const completedCount = SAMPLE_QUESTS.filter((q) => q.status === 'merged').length;
-  const toReviewCount = SAMPLE_QUESTS.filter((q) => q.status === 'in_review').length;
+  const shown = missions.filter(FILTERS.find((f) => f.key === filter).match);
 
   return (
     <div className="dashboard">
@@ -72,65 +65,75 @@ function Dashboard({ username }) {
         </div>
       </div>
 
-      <div className="stat-grid">
-        <StatTile
-          label="Active"
-          value={activeCount}
-          valueColor="var(--accent)"
-          sublabel="quests in progress"
-          icon={
-            <svg width="13" height="13" viewBox="0 0 13 13" fill="none">
-              <circle cx="6.5" cy="6.5" r="5" stroke="var(--accent)" strokeWidth="1.3" />
-              <path d="M6.5 3.5v3l2 1.5" stroke="var(--accent)" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          }
-        />
-        <StatTile
-          label="Completed"
-          value={completedCount}
-          valueColor="var(--success)"
-          sublabel="quests merged"
-          icon={
-            <svg width="13" height="13" viewBox="0 0 13 13" fill="none">
-              <circle cx="6.5" cy="6.5" r="5" stroke="var(--success)" strokeWidth="1.3" />
-              <path d="M4 6.5l2 2 3.5-3.5" stroke="var(--success)" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          }
-        />
-        <StatTile
-          label="To Review"
-          value={toReviewCount}
-          valueColor="var(--warning)"
-          sublabel="peer PRs waiting"
-          icon={
-            <svg width="13" height="13" viewBox="0 0 13 13" fill="none">
-              <path d="M2 3.5h9M2 6.5h9M2 9.5h5.5" stroke="var(--warning)" strokeWidth="1.3" strokeLinecap="round" />
-            </svg>
-          }
-        />
-      </div>
+      {status === 'loading' && <p className="quest-board-status">Loading your missions…</p>}
 
-      <div className="section-header">
-        <h2 className="section-title">Active Quests</h2>
-        <div className="filter-tabs">
-          {FILTERS.map((f) => (
-            <button
-              key={f.key}
-              type="button"
-              className={`filter-tab${filter === f.key ? ' active' : ''}`}
-              onClick={() => setFilter(f.key)}
-            >
-              {f.label}
-            </button>
-          ))}
+      {status === 'error' && (
+        <div className="quest-board-status" role="alert">
+          <p>We lost contact with mission control. Your missions couldn't be loaded.</p>
+          <button type="button" className="quest-board-retry" onClick={() => setAttempt((n) => n + 1)}>
+            Try again
+          </button>
         </div>
-      </div>
+      )}
 
-      <div className="quest-list">
-        {quests.map((quest) => (
-          <QuestCard key={quest.id} quest={quest} />
-        ))}
-      </div>
+      {status === 'ready' && (
+        <>
+          <div className="stat-grid">
+            <StatTile
+              label="Active"
+              value={missions.filter(isActive).length}
+              valueColor="var(--accent)"
+              sublabel="missions in progress"
+            />
+            <StatTile
+              label="Completed"
+              value={progress.questsDone}
+              valueColor="var(--success)"
+              sublabel={`${progress.xp} XP earned`}
+            />
+            <StatTile
+              label="To Review"
+              value={progress.reviewsWaiting}
+              valueColor="var(--warning)"
+              sublabel="peer PRs waiting for you"
+            />
+          </div>
+
+          <div className="section-header">
+            <h2 className="section-title">My Missions</h2>
+            <div className="filter-tabs">
+              {FILTERS.map((f) => (
+                <button
+                  key={f.key}
+                  type="button"
+                  className={`filter-tab${filter === f.key ? ' active' : ''}`}
+                  aria-pressed={filter === f.key}
+                  onClick={() => setFilter(f.key)}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {missions.length === 0 ? (
+            <p className="quest-board-status">
+              No missions yet, agent.{' '}
+              <Link to="/quests" className="dashboard-link">
+                Pick your first one from the Quest board →
+              </Link>
+            </p>
+          ) : shown.length === 0 ? (
+            <p className="quest-board-status">Nothing here right now.</p>
+          ) : (
+            <div className="quest-list">
+              {shown.map((mission) => (
+                <QuestCard key={mission.questSlug} mission={mission} />
+              ))}
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
 }
