@@ -714,3 +714,582 @@ real decisions in this repo. Each answer is written so you can explain *what* wa
   so migrate → deploy API → deploy frontend works with no downtime. (The reverse order would make new code query a column that doesn't exist yet.)
 - **Content as data, validated by tests:** the seed test enforces 3 quests per track, frontend sort orders before backend, unique sort orders, and
   each track opening with a beginner mission. Curriculum rules are checked like code.
+
+### Q50. 401 vs 403: how is "admins only" enforced for mission control, and why isn't hiding the page enough?
+
+- **Two different questions:**
+  - **Authentication** asks "who are you?". The answer comes from the `ql_session` cookie, then the `sessions` table, then `req.user`.
+    Failing it gives **401 Unauthorized** (badly named; it really means "unauthenticated, please sign in").
+  - **Authorization** asks "what may you do?". Failing it gives **403 Forbidden** ("we know who you are, and the answer is no").
+  - Analogy: 401 is the guard saying "show me your badge"; 403 is "your badge is real, but it doesn't open this door".
+- **`requireAdmin` middleware** (`api/src/http/security.js`) is mounted once on `/api/admin/quests`, so every route under it is
+  covered. That includes routes added later, so nobody can forget the check on a new endpoint.
+- **Where the role comes from:** our own `users` row, which is re-derived from `GITEA_ADMIN_LOGIN` on every sign-in. It never comes
+  from the request. A test sends `{ role: 'admin' }` in the body as a student and gets 403. Strict comparison `=== 'admin'` (a test
+  checks that `'Admin'` and a missing role are refused).
+- **Hiding the page in React is UX, not security:** anyone can call the API with `curl` or DevTools, and the bundled JS is public. The
+  frontend hides the link and doesn't register the routes for students ("Off the map"); the **API** is the lock.
+- **Defence in depth on writes:** an admin's cookie alone is not enough for POST/PATCH. `requireSameOrigin` (CSRF) runs first, so an evil
+  site can't make an admin's browser create quests. Tested with a foreign origin and with no Origin header.
+- **Proving the tests guard it (mutation test):** swapping `requireAdmin` for `requireAuth` made 2 tests fail; restoring it made them pass.
+- **Why not 404 for students, like unpublished quests?** Hiding *that a resource exists* matters for a specific draft quest (its slug could leak
+  plans). The admin area itself is no secret, so an honest 403 is clearer for debugging. Some APIs (e.g. GitHub for private repos) do return 404
+  to avoid confirming existence; it's a deliberate trade-off.
+
+### Q51. How do you design create/update endpoints with zod? Cover 400 vs 404 vs 409, PATCH semantics and mass assignment.
+
+- **Validate at the boundary, once:** `createQuestSchema` / `updateQuestSchema` (`api/src/quests/questSchemas.js`) mirror the DB rules
+  (CHECK for difficulty/track, `xp >= 0`). Bad input gets a clear **400** with the field name ("xp: Too small…"), not a cryptic **500** from a
+  Postgres constraint. The DB constraints stay as the last line of defence.
+- **Types are strict:** `xp: "100"` (a string) is rejected, not coerced; `12.5` fails `.int()`; booleans must be real booleans. Strings are
+  `.trim()`med, so `"   "` counts as empty.
+- **`z.strictObject` blocks mass assignment:** unknown keys (`id`, `role`, `created_at`) are a 400, not silently dropped. The classic mass-assignment
+  bug is spreading `req.body` into an UPDATE so a user can set columns you never meant to expose. Here a second barrier exists too: the store's
+  `EDITABLE_COLUMNS` allow-list is the only way a field name reaches SQL text, because column names can't be `$1` parameters.
+- **Safe defaults:** a new quest is a **draft** (`isPublished` defaults to false), so nothing reaches students by accident.
+- **PATCH = partial update:** `.partial()` makes every field optional and a `.refine` demands at least one, so `{}` is a 400. Only sent fields
+  appear in the `UPDATE … SET`, and `updated_at = now()` is set on every change. PUT would mean "replace the whole resource".
+- **The slug is immutable:** it is missing from the PATCH schema and from `EDITABLE_COLUMNS`. Slugs live in URLs and bookmarks, and from M3 in
+  enrollments and Gitea repo names; renaming would break all of them. The title can change freely.
+- **Status codes:**
+  - 400: the input is malformed.
+  - 404: valid input, but no quest has that slug.
+  - 409 Conflict: valid input, but it clashes with existing state (the slug is taken).
+  - 201 Created: returned for a successful POST.
+  - 413: a body over the 50kb JSON limit, refused before any route code runs.
+- **Error messages are safe to show:** they describe the input, never the internals. The frontend displays them directly in the form.
+
+### Q52. How do you detect a duplicate slug on create without a race condition?
+
+- **The naive way is check-then-insert:** `SELECT … WHERE slug = $1`, and if nothing is found, `INSERT`. Two requests can both pass the SELECT
+  before either inserts (a TOCTOU race: time-of-check vs time-of-use). One then crashes on the UNIQUE index (500), or worse, with no index you get duplicates.
+- **What Questline does:** `INSERT … ON CONFLICT (slug) DO NOTHING RETURNING …`. The UNIQUE constraint decides **atomically** inside Postgres:
+  - zero rows returned means the slug was taken, and the API sends 409
+  - one row returned means the quest was created, and the API sends 201
+  - one round trip, no race window, and no need to parse error codes like `23505`
+- **Alternative:** catch the `23505 unique_violation` error from a plain INSERT. That works too, but inside a transaction the error aborts the
+  transaction, and you couple your code to the constraint name.
+- **Same trick for the seed script:** it now uses `createQuest`, so it only inserts missing quests. Before M2 the seed used `DO UPDATE`
+  (upsert); that would silently overwrite edits made in mission control every time someone re-seeded. The seed's job became
+  "bootstrap a fresh DB", and the admin UI is the source of truth.
+- **Note:** a conflicting `INSERT … ON CONFLICT` still consumes a sequence value, so ids get gaps. That's fine: ids are internal and never in URLs.
+
+### Q53. Walk through the admin quest form in React. What are the edge cases?
+
+- **One component, two modes:** `QuestEditor` serves `/admin/quests/new` and `/admin/quests/:slug/edit`. `useParams()` returning no slug means
+  "new". Edit mode fetches the quest with the usual `cancelled` race guard.
+- **Controlled inputs:** every input's value lives in one `form` state object, and `onChange` updates it by the input's `name`. Number inputs
+  are kept as **text** in state, then converted on submit; an empty box becomes `NaN`, which JSON turns into `null`, which the API rejects. Converting with
+  `Number('')` would silently save **0 XP**.
+- **Two validation layers:** HTML attributes (`required`, `min`, `max`, `pattern`, `maxLength`) give instant feedback in the browser. The API's
+  zod schema is the real check, because browser validation is trivially bypassed. A test proves both: a normal click is blocked by `required`,
+  and a forced `submit` event still sends `NaN`, never 0.
+- **Slug suggestion:** typing a title suggests a slug (`slugify`: strip accents, lowercase, dashes) and a template repo. The suggestion stops as soon as the
+  admin edits the field by hand (a `touched` flag), and never runs in edit mode because slugs never change.
+- **Double submit:** a `saving` flag disables the button and the handler returns early, so a double-click sends one request. On the server,
+  `ON CONFLICT DO NOTHING` would also turn an accidental second create into a 409 instead of a duplicate.
+- **Errors keep the user's work:** on 409/400/403 the form stays filled, the server message shows in a `role="alert"` element, and the button is
+  re-enabled. On success, `navigate('/admin/quests')` goes back to the list.
+- **Access:** admin routes are only registered when `user.role === 'admin'`, so a student typing the URL gets the 404 page. But that's UX;
+  `requireAdmin` on the API is the real protection (see Q50).
+- **Testing lesson:** jsdom enforces `required` like a real browser does. Two tests first "failed" because the form had empty required
+  fields and was never submitted. The fix was to fill the form like a real user would, not to remove the validation.
+
+## Part 11: Missions across two systems, reviews, merging, tokens and hardening (M3–M10)
+
+### Q54. "Start mission" must create a Gitea repo AND a database row. There is no transaction across both. How do you keep them consistent?
+
+- **The problem:** Postgres and Gitea are two separate systems. You can't `BEGIN` in one and `COMMIT` in both. Any step can fail after an
+  earlier one succeeded (repo created, then the collaborator call times out, then the process crashes).
+- **Pattern used: a small saga with compensation** (`api/src/quests/startMission.js`):
+  1. If an enrollment already exists, return it (nothing to do).
+  2. Generate the repo from the template. A **409 "already exists"** is not an error: reuse it (a previous attempt got this far).
+  3. Add the student as a collaborator and protect `main`. "Already done" answers are tolerated.
+  4. If step 3 fails **and this request created the repo**, delete it again (the compensating action), then answer 502.
+  5. Insert the enrollment with `ON CONFLICT DO NOTHING`.
+- **Why "only if we created it":** if the repo existed before (an earlier, half-finished attempt), deleting it could destroy a student's pushed work.
+- **Order matters:** external side effects first, DB row last. The DB row is the "commit point": once it exists, the mission is real. If the
+  process dies before it, a retry converges because every step is idempotent.
+- **Alternatives at bigger scale:** an outbox table plus a worker (write "create repo" intent in the DB transaction, a worker performs it and
+  retries), or a workflow engine (Temporal). Overkill for one synchronous call that takes about a second.
+- **Analogy:** a travel agent books the flight, then the hotel. If the hotel fails, they cancel the flight. If they're unsure whether the
+  hotel was booked, they call and ask instead of booking a second room.
+
+### Q55. How do you make an endpoint like `POST /enroll` idempotent under double clicks and concurrent tabs?
+
+- **Idempotent** means doing it twice has the same effect as doing it once. The response may differ (201 the first time, 200 after) but the
+  state doesn't.
+- **Database level:** `UNIQUE (user_id, quest_id)` on `quest_enrollments`, and `INSERT … ON CONFLICT DO NOTHING RETURNING`. Two concurrent
+  requests both reach the insert; Postgres lets exactly one win. The loser gets zero rows back and re-reads the winner's row.
+- **External level:** the repo name is deterministic (`<slug>-<login>`), so the second request's "generate" hits 409 and reuses the same repo.
+  A random name would create two repos.
+- **UI level:** the button is disabled while launching ("Launching…"). That's UX only; the server must be correct without it.
+- **Generalisation:** for payment-style APIs you'd use an `Idempotency-Key` header stored with the response. Here the natural key
+  (user + quest) already identifies the operation, so no extra key is needed.
+
+### Q56. Why do webhook handlers return "effects" instead of calling the Gitea API directly?
+
+- **The bug it prevents:** the handler runs inside a DB transaction. If it posts a Gitea comment ("@ravi is your reviewer") and then a later
+  statement fails, the transaction rolls back, but the comment can't be un-posted. Now Gitea says something the DB doesn't.
+- **Pattern:** the handler returns `effects: [{ type: 'comment', … }]`. The router commits first, then runs the effects (`runEffects` in
+  `giteaRouter.js`). Same idea as "send the confirmation email only after the order is saved".
+- **Effects are best effort:** a failed comment is logged, not retried, and doesn't fail the webhook. Returning 500 would make Gitea redeliver,
+  but the delivery id is already recorded, so it would be a duplicate and the comment still wouldn't be posted. If comments became critical,
+  the next step is a transactional **outbox** (insert the effect row inside the transaction, a worker sends it with retries).
+- **Testability bonus:** handler tests just assert on the returned effects; no HTTP mocking needed.
+
+### Q57. The merge API timed out, but the PR was actually merged and no webhook came. How did you design for that?
+
+- **What happened in local testing:** Gitea merged the PR, answered **500 after 11 seconds**, and the "closed + merged" webhook never arrived.
+  The DB still said "open". Trusting the HTTP answer would have shown the admin "merge failed" for a merged PR.
+- **Key idea: a timeout or 5xx is an unknown outcome, not a failure.** Like a bank transfer that times out: you check your statement
+  before sending the money again.
+- **Reconciliation** (`api/src/webhooks/reconcile.js`): after any merge attempt (success, error or timeout), the API **GETs the PR from Gitea**
+  and feeds it to the **same idempotent handler** the webhook uses. The truth comes from the source system, not from the HTTP reply.
+- **Response mapping:**
+  - merged → 200
+  - Gitea refused (405/409/422: conflicts, still checking) → 409 with a readable message
+  - accepted but not merged yet → 202 "merging"
+  - error and still not merged → 502 "press Sync"
+- **Sync button** = manual reconciliation for any missed webhook. Because handlers are idempotent (`COALESCE(completed_at, now())`,
+  `ON CONFLICT` on completions), a late webhook after a reconcile changes nothing.
+- **Timeouts are per call:** normal Gitea calls get 10s, merge gets 60s (merging runs git on the server), via `AbortSignal.timeout`.
+- **At scale:** a periodic reconciler job that re-checks every "open" PR older than N minutes, so nothing depends on a human pressing Sync.
+
+### Q58. How does reviewer auto-assignment avoid two PRs grabbing the same reviewer, and why `SKIP LOCKED`?
+
+- **Rule:** a graduate of the quest (has a `quest_completions` row), never the PR author, **least recently assigned first** (`NULLS FIRST` so
+  never-assigned graduates go first). If there are none, the admin reviews.
+- **Race:** two PRs open at the same moment; both read "Asha was assigned longest ago"; both pick Asha. The fairness rule breaks.
+- **Fix:** `SELECT … FOR UPDATE OF u SKIP LOCKED LIMIT 1`. The first transaction locks Asha's user row; the second **skips** locked rows and
+  takes the next graduate instead of waiting. That's the classic job-queue pattern in Postgres.
+- **`FOR UPDATE OF u`** locks only the users row, not the joined completion rows. A plain `FOR UPDATE` without `SKIP LOCKED` would serialise
+  the two transactions (correct but slower, and it could still pick the same person after waiting).
+- **Fallback when everyone is locked:** the query returns no row, so the admin is assigned. That's always safe.
+- **`hasActiveAssignment`** prevents a second assignment on `reopened` or redelivered events.
+
+### Q59. All unit tests passed, but real Gitea reviews were silently ignored. What was the bug and what's the lesson?
+
+- **Bug:** the dispatcher matched `X-Gitea-Event` against `pull_request_review_approved` etc. Gitea 1.22 actually sends the **short** header
+  names (`pull_request_approved`, `pull_request_rejected`, `pull_request_comment`), while the payload's `review.type` uses the long names.
+  Unknown events are intentionally "ignored" with a 200, so nothing errored.
+- **Why tests didn't catch it:** the fixtures were written from our assumption, not captured from the real system. Tests can only be as
+  truthful as their fixtures.
+- **Fix:** a lookup table that accepts both spellings, using `Object.hasOwn` so an event named `constructor` or `__proto__` can't match
+  inherited object properties. Regression tests send the real header names, and one sends `constructor`.
+- **Lessons:**
+  - Capture real payloads (Gitea's "Recent deliveries" tab) and use them as fixtures.
+  - Run at least one real end-to-end test against the actual dependency.
+  - "Silently ignore unknown events" is right for forward compatibility, but log them, so a typo-level mismatch is visible.
+
+### Q60. How are CLI personal access tokens designed? Why can't a token create more tokens?
+
+- **Format:** `ql_pat_` + 32 random bytes (base64url). The prefix lets secret scanners (like GitHub's for `ghp_`) recognise a leaked token.
+- **Storage:** only the SHA-256 hash (`api_tokens.token_hash`, UNIQUE) plus the last 4 characters as a hint. The plain token is shown once
+  in the create response. A fast hash is fine here (unlike passwords) because the token has 256 bits of randomness, so brute force is
+  hopeless; bcrypt/argon2 is for low-entropy human passwords.
+- **Lookup:** one indexed query by hash, which also updates `last_used_at` (a CTE `UPDATE … RETURNING` joined to users). `revoked_at IS NULL`
+  is part of the match, so revoking is instant, like deleting a session.
+- **URLs use `public_id` (UUID)**, never the internal BIGINT, and revoke checks `user_id` too, so guessing another user's id gives 404.
+- **Privilege separation:** managing tokens requires a **browser session** (`req.authMethod === 'session'`, else 403). A stolen CLI token
+  can't mint new tokens to persist, or revoke the owner's other tokens to hide. GitHub applies similar "sudo mode" rules for sensitive actions.
+- **Limits:** max 10 tokens per user (409), name 1–60 chars, strict zod body.
+
+### Q61. Why is a Bearer-token request exempt from the CSRF Origin check, but a cookie request isn't?
+
+- **CSRF exploits ambient credentials:** the browser attaches cookies automatically to requests that evil.com triggers. The Origin check
+  makes sure state-changing cookie requests come from our frontend.
+- **An `Authorization` header is never attached automatically.** A page on another site can only send it if it already knows the token,
+  and then it's not CSRF anymore, it's a stolen token. Also, a cross-origin request with a custom `Authorization` header needs a CORS
+  preflight, which our CORS policy rejects for other origins.
+- **The catch, and how it's handled:** if a request has a Bearer header, `loadSession` uses **only** the token and **ignores cookies**.
+  Otherwise an attacker could send `Authorization: Bearer garbage` plus the victim's cookie and skip the CSRF check while still being
+  authenticated by the cookie. A malformed Bearer header is a 401, never a fall-back to the cookie.
+- **The CLI (non-browser)** has no Origin header at all, which is why cookie-style CSRF rules can't apply to it.
+
+### Q62. Explain the hardening middleware: security headers, rate limiting and `trust proxy`.
+
+- **Security headers:**
+  - `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`: the API only serves JSON, so nothing should ever load or frame it.
+  - `X-Content-Type-Options: nosniff`: stops browsers guessing a JSON response is HTML.
+  - `Referrer-Policy: no-referrer`.
+  - `Strict-Transport-Security`: **production only**. HSTS on localhost would make the browser insist on https://localhost for a year.
+  - Helmet does all this as a package; writing it by hand here was to learn what each header is for.
+- **Rate limit on `/auth/*`:** a fixed window per IP (default 60 requests per 15 min), answering **429 with `Retry-After`**.
+  - It's in memory, so it's per process. With several Railway instances you'd move the counters to Redis.
+  - A sliding window or token bucket avoids the burst at window edges. Fixed window is simplest and good enough for login.
+  - Old entries are pruned so the map can't grow without bound.
+- **`trust proxy`:** behind Railway's proxy, every request's socket IP is the proxy's, so all users would share one rate-limit bucket.
+  `TRUST_PROXY=1` tells Express to take the client IP from `X-Forwarded-For`, trusting exactly one hop. `true` would trust any spoofed
+  header chain, letting an attacker pick their own IP and bypass the limit.
+
+### Q63. What does graceful shutdown do and why does it matter on Railway/Kubernetes?
+
+- **Deploys send SIGTERM** to the old instance, then SIGKILL after a grace period. Exiting immediately drops in-flight requests: a
+  half-processed webhook returns a connection error, and an enroll may have created a repo but not the row.
+- **Sequence** (`api/src/http/shutdown.js`):
+  1. `server.close()` stops accepting new connections.
+  2. `closeIdleConnections()` closes keep-alive sockets that sit idle (they'd otherwise keep `close()` waiting).
+  3. Wait for in-flight requests to finish.
+  4. `pool.end()` closes Postgres connections cleanly.
+  5. Exit 0.
+- **A force-exit timer** (10s, `unref()`ed so it doesn't itself keep the process alive) exits 1 if something hangs.
+- **Why the webhook design makes this safe anyway:** a killed request rolls back its transaction and Gitea redelivers. Graceful shutdown
+  turns "safe but noisy" into "clean".
+
+### Q64. Unit tests use fake stores. Why also add integration tests against a real Postgres, and how do you keep them safe?
+
+- **What fakes can't catch:** SQL syntax errors, wrong column names, constraint behaviour (`ON CONFLICT`, UNIQUE, CHECK), `FOR UPDATE SKIP LOCKED`
+  semantics, type casting (`count(*)` is `bigint`, which `pg` returns as a **string**, hence `::int`), and migration ordering.
+- **Setup:** `test/integration/` runs only when `TEST_DATABASE_URL` is set, so `npm test` stays fast and DB-free. Each run drops the schema
+  and replays every migration, which also proves the migrations apply cleanly from zero.
+- **Safety catch:** the helper refuses to wipe any database whose name doesn't contain "test". One mis-set env var must not erase dev or
+  prod data.
+- **CI:** GitHub Actions starts a `postgres:16` service container with a health check, and only the integration step gets `TEST_DATABASE_URL`
+  (otherwise `npm test` would run them twice).
+- **Test pyramid:** many fast unit tests (fakes, HTTP via `createApp(deps)`), a few integration tests per store, and a manual end-to-end
+  run against real Gitea.
+
+### Q65. How does the frontend handle the one-time display of a secret (a new CLI token)?
+
+- **The server returns the token once;** the UI shows it in a highlighted box with a copy button and says it can't be shown again.
+- **It's kept only in component state** (`created`), never in localStorage or the URL. Navigating away discards it. The list entry is
+  built from the response **without** the `token` field (`const { token: secret, ...visible } = token`), so the secret can't leak into
+  the rendered list. A test asserts the list never contains it.
+- **Clipboard:** `navigator.clipboard.writeText` needs a secure context and may be denied or missing (plain http). The component catches
+  that and shows "Select & copy" instead of crashing.
+- **Revocation** asks `window.confirm`, then removes the row only after the API confirms (no optimistic delete that would show a token as
+  revoked when the call failed).
+
+### Q66. CI runs lint, format check, tests and build. Why each, and why per service?
+
+- **Lint** catches bug classes (unused vars, `==`, broken hook rules via `eslint-plugin-react-hooks`) before review.
+- **Format check** ends style debates and keeps diffs small: reviewers see logic, not whitespace. The frontend got its own `.prettierrc.json`
+  matching its existing style (single quotes, width 120), so adopting it changed only about a dozen lines in committed files.
+- **Tests** are the safety net. **Build** catches import errors and syntax that tests don't load.
+- **Per-service jobs** mirror deployment: `api/` → Railway, `frontend/` → Vercel. Each job has its own lockfile cache (`npm ci` for
+  reproducible installs) and fails independently. `concurrency` cancels outdated runs on the same branch.
+- **Lesson from this repo:** running `npx prettier` without the project's config once reformatted the whole frontend with defaults.
+  A checked-in config plus `npm run format` makes formatting reproducible.
+
+### Q67. Every Vitest suite failed with "Cannot read properties of undefined (reading 'config')" on Windows, but passed in another terminal. Why?
+
+- **Cause:** the shell's working directory was `f:\…` (lowercase drive letter). Node resolves modules by path string, so some imports
+  resolved to `f:/…/vitest` and others to `F:/…/vitest`. That's **two module instances** of Vitest's runner; the test file's `describe`
+  talked to an instance that was never initialised.
+- **How it was diagnosed:** the error came from inside `describe` (a framework internal, not our code), and the run header printed
+  `f:/Questline/frontend` where the passing run printed `F:/Questline/frontend`.
+- **Fix:** run from `F:\…`. The general lesson: module identity is path identity. The same class of bug appears with symlinks, `npm link`,
+  or two copies of React ("Invalid hook call").
+
+## Part 12: The PR review API, a proxy that acts as the user (`/api/prs`)
+
+### Q68. The review endpoints call Gitea with the admin token plus a `Sudo: <login>` header. What does sudo give you, and what is the risk?
+
+- **What it does:** Gitea treats an admin-token request with `Sudo: ravi` exactly as if `ravi` had made it. Gitea checks `ravi`'s permissions,
+  and a review created this way is authored by `ravi`. That's why the review webhook that comes back is recorded against the right reviewer
+  and their assignment is completed with no extra code.
+- **Why not per-user tokens:** we'd have to store every student's Gitea OAuth token, refresh it and encrypt it at rest. Sudo needs one
+  secret we already have. The trade-off is that this one secret is now "god mode". If it leaks, the attacker can act as anyone. So it lives only in server
+  env vars, never reaches the browser, and the server is the only caller.
+- **The critical rule:** the sudo login comes from **our** database (`req.user.gitea_login`, loaded from the session). It never comes from the request
+  body, query or headers. If a client could choose the sudo user, any student could approve their own PR as Akshay. A test sends
+  `{ "event": "APPROVE", "sudo": "kant_akshay" }` and expects 400 (strict schema). Another asserts every Gitea call carries the caller's own login.
+- **Defence in depth:** `request()` refuses an empty or non-string sudo before anything is sent. If a bug passed `undefined` → `""`, the call would
+  silently run as the **admin** instead. The router also returns 409 for a user with no Gitea login rather than calling Gitea at all.
+- **Analogy:** a hotel master key that the receptionist uses only after checking your room booking. The danger is never the key itself, but
+  letting guests say which room to open.
+
+### Q69. Why does the API authorize the request itself if Gitea checks the sudo user's permissions anyway?
+
+- **Gitea's rules aren't Questline's rules.** Mission repos are currently **public**, so to Gitea every user can read every PR. Questline's rule
+  is narrower: only the **author**, an **assigned reviewer** (assignment not dismissed) or an **admin** may see or review a PR.
+- So the router first loads the PR and its reviewers from Postgres (`findPullRequestForReview`, one query using `json_agg`) and decides the
+  viewer's role. Gitea's check becomes a second layer, not the only one.
+- **Order matters:** validate the address (400) → authenticate (401) → load + authorize (404) → check config (503) → check Gitea login (409) →
+  call Gitea. Unauthorized requests never cost a Gitea round trip, and the tests assert that Gitea saw zero calls.
+- **Gap, since closed:** mission repos used to be public, so anyone with a Gitea account could read the code directly in Gitea.
+  They are now private, with reviewers as read collaborators (Q81).
+
+### Q70. A stranger asks for a PR they're not part of. Why 404 and not 403?
+
+- A 403 says "this exists, but not for you". That lets anyone **enumerate** which repos and PR numbers exist (`/agent-dossier-ravi/1`, `/2`, …).
+- A 404 with the **same message** as a truly missing PR gives nothing away. The test compares the error text for "stranger", "dismissed
+  reviewer" and "no such PR".
+- 403 is still right once the user **is** allowed to see the resource but not to do the action. For example, the author may view their PR but
+  gets 403 when trying to approve it, because their access is already established.
+- GitHub uses the same convention for private repos.
+
+### Q71. How do you stop a student from approving their own PR, and why enforce it in two places?
+
+- The API knows the viewer's role. If the role is `author`, only `COMMENT` is accepted. `APPROVE` and `REQUEST_CHANGES` return 403 with a mission-style message
+  ("reply with a comment").
+- The `GET` response includes `canApprove: false` for the author, so the UI can hide the button. **The UI flag is a hint, not the control**: the POST
+  route enforces the same rule because anyone can send requests with curl.
+- Gitea also refuses self-approval, but relying on that would give an ugly 422 instead of a clear rule. It could also change between
+  Gitea versions.
+- Self-review matters more here than usual: peer review is the product. An approval feeds the reviewer queue and, later, the AI-reviewer
+  eval data.
+
+### Q72. Gitea's `/pulls/{n}/files` has no patches. How did you build "changed files with a per-file patch", and what are the edge cases?
+
+- Download the PR once as a unified diff (`/pulls/{n}.diff`) and **split it on `diff --git` headers** (`src/gitea/diffParser.js`). Each chunk is
+  one file's patch, so the patch and the file list can never disagree.
+- From each chunk: the path comes from `+++ b/…` (or `--- a/…` for deletions). The status comes from `new file mode`, `deleted file mode` or `rename from/to`. `+`/`-` lines are counted only **inside hunks**, so a removed line
+  that itself starts with `--` isn't mistaken for a header. `Binary files … differ` marks binary files.
+- Edge cases covered by tests: paths with spaces (renames), CRLF line endings, binary files, and empty or non-diff input (a proxy's HTML error page gives
+  `[]`, never a crash).
+- Pagination is by file (`page`, `limit` ≤ 100) with `totalFiles` + `hasMore`. The same split serves `/diff` (raw text for one page of files,
+  ready for diff2html) and `/files` (JSON per file).
+
+### Q73. Why cap the diff at 2 MB while it streams, instead of checking its size after `res.text()`?
+
+- `await res.text()` buffers **everything** Gitea sends before you can check the size. A 500 MB diff (a committed `node_modules`, or a
+  malicious repo) would be fully loaded into the API's memory. A few at once and the process is OOM-killed, taking down every user.
+- `readCapped` rejects at once if `Content-Length` is too big. Otherwise it reads the stream chunk by chunk and **cancels** it the moment the total
+  passes the cap. A test feeds an *endless* stream and asserts only about cap-worth of chunks were pulled.
+- The result is a 413 internally, which becomes **422** with a helpful message: "too large to show here; open the pull request in Gitea".
+- A second, smaller cap applies per file (100 KB → `patch: null, patchTooLarge: true`), because a browser diff viewer freezes on one huge
+  minified file even when the whole PR is small.
+- The same idea appears elsewhere: `express.json({ limit: '50kb' })` for request bodies, and limits on list endpoints. **Every input that
+  crosses a trust boundary gets a size limit.**
+
+### Q74. How are Gitea errors translated for the client, and why not just pass them through?
+
+- `GiteaApiError.status` is mapped:
+  - 404 → 404 ("Gitea has no such pull request any more")
+  - 401/403 → 403
+  - 413 → 422 (too large)
+  - 400/422 on review submit → 422 ("check the file paths and line numbers")
+  - network, timeout or 5xx → **502** ("Gitea couldn't be reached")
+  - not configured → **503**
+- **Why not pass-through:** Gitea's raw messages can leak internals (paths, versions) and mix up whose fault it is. 502 tells clients and
+  monitoring that "an upstream failed", which is different from "our bug" (500) and "your input" (4xx).
+- The full upstream message is logged server-side for debugging. The client gets a short, safe sentence in the `{ data, error }` envelope.
+
+### Q75. How does a review submitted through the API end up in our database? Isn't it a second write path?
+
+- It isn't. The API **only** posts the review to Gitea (as the reviewer). Gitea then fires its normal review webhook, and the existing,
+  idempotent webhook handler records it in `review_comments`, completes the assignment and updates `review_status`.
+- So there is still one write path for reviews, whether they come from the Questline UI, Gitea's own UI or (later) the CLI. This
+  was verified live: a REQUEST_CHANGES with an inline comment moved the PR to `changes_requested` and the assignment to `completed`.
+- Trade-off: the DB is eventually consistent (it updates after the webhook, usually milliseconds). If the webhook is lost, the admin's Sync
+  reconciles the PR state.
+
+## Part 13: The React PR review page
+
+### Q76. The diff is rendered with `dangerouslySetInnerHTML`. Students write the diff. Why is that acceptable, and what would make it unsafe?
+
+- **What the content is:** diff2html returns an HTML **string**. React can only insert a string like that with `dangerouslySetInnerHTML`, which bypasses React's
+  automatic escaping. Whatever is in that string becomes real DOM.
+- **Why it's acceptable here:** diff2html HTML-escapes every code line **and** every file name before building its markup. That was checked
+  before adopting it: a diff named `<img src=x onerror=alert(1)>.js` containing `<script>…</script>` comes out as `&lt;img…`.
+- **Keeping it true:** a regression test renders exactly that hostile diff and asserts there is no `<script>` or `<img>` element and the text is visible.
+  If a future diff2html version (or an option like a custom template) stopped escaping, CI fails.
+- **What would make it unsafe:** passing our own unescaped strings into the HTML, enabling an option that renders raw HTML, or
+  "highlighting" with a library that injects markup without escaping.
+- **Everything else stays plain React text.** The PR body, review bodies and comments render as `{text}` with `white-space: pre-wrap`, never as
+  Markdown/HTML. A test puts `<img onerror>` in the PR body and checks no `img` exists.
+- **Defence in depth to add in production:** a strict Content-Security-Policy on the frontend (no inline scripts), so even an escaping bug
+  couldn't run injected code.
+
+### Q77. Why lazy-load diff2html, and how does `React.lazy` + `Suspense` work?
+
+- diff2html plus its CSS is about 85 KB that most page views (dashboard, quest board) never need. With `lazy(() => import('./DiffView'))`, Vite
+  splits it into its own chunk (`DiffView-*.js` / `.css` in `dist/assets`). The browser downloads it the first time a diff is shown.
+- `import()` returns a promise. `React.lazy` turns that into a component that **suspends** until the module arrives. The nearest
+  `<Suspense fallback>` shows "Rendering diff…" in the meantime.
+- **Same idea at the data level:** tabs don't fetch until opened, and file diffs render only while their `<details>` is open (first 5 open by
+  default). A 100-file PR doesn't build 100 diff tables up front.
+- **Trade-off:** the first open of the Files tab has an extra round trip. That's acceptable for a page that's used after deciding to review.
+  In-app navigation could also prefetch it.
+
+### Q78. The frontend builds `/api/prs/${owner}/${repo}/${number}` from the page URL. What went wrong with `encodeURIComponent`, and how was it fixed?
+
+- **The trap:** `encodeURIComponent('..')` is still `..`. Worse, the URL parser treats **`%2E%2E` as `..` too**: `new URL('http://x/api/prs/%2E%2E/%2E%2E/1').pathname`
+  is `/1`. A route param of `..` (React Router decodes `%2E%2E` for you) could make `fetch` call a **different API endpoint**, with the
+  user's cookies.
+- **Why it matters even though the server checks auth:** the request still goes out as the signed-in user. Today it would only reach GET
+  routes, but "client path confusion" turns into real bugs once a POST is involved (for example a review body sent to another route).
+- **Fix: validate, don't just encode.** `prAddress` applies the **same rule as the API's zod schema**: owner and repo match
+  `^[A-Za-z0-9_-][A-Za-z0-9_.-]*$` (no leading dot), exactly one `/`, and the number is a positive integer. Anything else rejects with
+  `ApiError(400)` **before** `fetch`, and the page shows "not found". The client functions are `async`, so the throw becomes a rejected promise.
+- **Tests:** `../..`, `o/..`, `./r`, `o/a/b`, `1?x=1`, `0`, `1.5` are all refused and `fetch` is never called. The test also pins the surprising
+  `%2E%2E` behaviour so the next developer sees why.
+- **General lesson:** allow-list the shape of identifiers at **every** boundary where they become part of a path, a query or a header.
+
+### Q79. How are the tabs built to be accessible, and why keep visited tabs mounted?
+
+- WAI-ARIA tabs pattern:
+  - `role="tablist"`, then `role="tab"` with `aria-selected` and `aria-controls`, then `role="tabpanel"` with `aria-labelledby`.
+  - **Roving tabindex:** only the active tab is in the Tab order, and Arrow keys, Home and End move between tabs and move focus.
+- The active tab lives in the URL (`?tab=files`, written with `replace` so the back button isn't flooded). Links can deep-link to "Files", and a
+  refresh keeps your place. An unknown value falls back to Overview: never trust the query string.
+- **Visited tabs stay mounted but `hidden`.** Switching back doesn't refetch or lose scroll position, and a half-written review survives a trip
+  to the Files tab. Unvisited tabs aren't rendered at all, so their requests never fire.
+- **State that crosses tabs is lifted** to the page: draft inline comments are created by "Comment" in Files and edited in Reviews, and the
+  file list feeds the review form's `<datalist>`. `key={repo#number}` on the loaded page resets all of it when the URL points to a different PR.
+
+### Q80. The review form validates input, and so does the API. Isn't that duplication?
+
+- They do different jobs:
+  - **Client validation is for the user:** instant, specific messages ("Inline comment 2: line must be 1 or more") and no wasted round trip.
+  - **Server validation is the security boundary:** anyone can skip the UI with curl.
+- Keeping them in sync: the same limits are named constants on both sides (10,000-char body, 50 inline comments, 5,000 per comment), and
+  `validateReview` is exported and unit-tested like the zod schema.
+- **The server stays the source of truth:** if the API still says no (for example Gitea rejects a line number), its message is shown and the form
+  keeps what you typed. Losing a long review to an error is the fastest way to make users hate a form.
+- Same for permissions: the API sends `canApprove: false` for the author, and the UI hides Approve. The **API's 403** is what actually enforces it.
+
+## Part 14: Private mission repos and reviewer access
+
+### Q81. Mission repos were public. How did you make them private without breaking reviews, and who gets what access?
+
+- **Model:** students are **not** members of the missions org, so the org grants nothing and access is per repo, per person:
+  - the student gets **write** when they start the mission
+  - the assigned graduate reviewer gets **read** when the PR is opened
+  - the admin is a Gitea **site admin** and is never added
+  - everyone else gets 404.
+- **Least privilege:** reviewers get *read*, not write. A reviewer can read code, comment and approve (Gitea allows reviews with read
+  access), but can't push to someone else's mission.
+- **New repos:** `generateFromTemplate` sends `private: true`. A **reused** repo (an earlier attempt crashed after creating it) may predate the
+  change, so `startMission` checks `repo.private` and switches it before granting access.
+- **Existing repos:** `npm run gitea:sync-access` makes every mission repo private and ensures student + reviewer access. Verified live:
+  before it ran, an **anonymous** request could read every PR (200); after it, 404, while the owner and assigned reviewer still got 200.
+- **Why 404 and not 403 from Gitea:** like our API (Q70), Gitea hides private repos' existence from outsiders.
+
+### Q82. The reviewer grant is a Gitea call made from a webhook. Where does it run, and in what order relative to the comment?
+
+- It's an **effect**: the handler returns `[{ type: 'grantRead', … }, { type: 'comment', … }]`, and the router runs them **after the
+  transaction commits** (Q56). A rollback can't un-grant access, and a slow Gitea call must not hold a DB connection.
+- **Order matters:** grant first, then the "Mission debrief started… @priya" comment. Gitea notifies the mention, and the link in that
+  notification must already work for the reviewer.
+- Effects are a **lookup table** (`EFFECTS[type]`). Unknown types are skipped, and one failing effect is logged without stopping the next. A test
+  makes the grant fail and checks the comment is still posted and the webhook still returns 200.
+- **No grant** for the admin fallback (site admin) or for non-quest repos, and none on **reopen** (the reviewer is kept, already granted).
+
+### Q83. What if the grant fails because Gitea was down? How does the system heal?
+
+- **Three layers, like hotel key cards:**
+  1. **Issue on check-in:** the webhook effect.
+  2. **Re-issue at the desk:** when a reviewer opens the PR in Questline and Gitea answers "not found", the PR review API, having already
+     verified in our DB that they are an **assigned reviewer**, grants read and retries once (`asViewer`).
+  3. **Night audit:** `npm run gitea:sync-access` fixes every repo.
+- **Why it's safe to self-heal:** the grant happens only after our own authorization check passes. It never widens access beyond the rule,
+  it only makes Gitea agree with Questline. A test checks that strangers never trigger it (404 before any Gitea call).
+- **Idempotent by design:** `PUT /collaborators/{user}` is "make it so". Granting twice is harmless, so retries and repeated sync runs are safe.
+- Verified live: access was removed by hand, then the reviewer opened the debrief. The API logged "Granted missing read access" and Gitea showed `read` again.
+
+### Q84. Why must the repair never run for the author, and why does the sync never remove anyone?
+
+- **Downgrade trap:** Gitea's `PUT collaborator` **sets** the permission, so "grant read" to the author would turn their **write** into **read**
+  and they could no longer push their own mission. So the repair runs only for role `reviewer`. The sync re-asserts the student's `write`
+  first and skips any reviewer login equal to the student's or the admin's (case-insensitive). Tests cover both.
+- **Why only add:** automatic removal would also remove collaborators an admin added by hand in Gitea, and Questline has no "dismiss
+  reviewer" feature yet. When it arrives, dismissing should remove that reviewer's access explicitly. Until then removal is a
+  deliberate manual action. It's the same reasoning as making the seed insert-only: automation must not undo human decisions.
+- **Trade-off accepted:** reviewers keep read access after the PR is merged. That matches the API rule (completed reviewers may still
+  view the debrief) and keeps review history readable.
+
+### Q85. How do review comments appear under the right line of a diff rendered by a third-party library?
+
+- **Matching lines:** Gitea gives each inline comment `position` (new-file line) and `original_position` (old-file line, for comments
+  on removed lines). This was verified against real data: the comment's `diff_hunk` ended at the line its `position` named. diff2html renders each row with
+  `.line-num1` (old) and `.line-num2` (new), so a comment belongs under the row whose number matches.
+- **Inserting into HTML React doesn't own:** the diff is a `dangerouslySetInnerHTML` string. In a `useLayoutEffect` we find the target
+  rows and insert an empty `<tr class="pr-inline-row">` after each; the thread itself is rendered into that row with a React portal
+  (see Q86). The effect re-runs when the diff or the comments change.
+  `useLayoutEffect` (not `useEffect`) runs before paint, so the comments never flicker in. The comment array is memoized so the DOM work runs only on real changes.
+- **Safety:** comment bodies are student-written. They are rendered by React (`{c.body}`), which escapes text, never via `innerHTML`.
+  A test puts `<img onerror>` in a comment and asserts it shows as text with no `img` element. (Same rule as Q76: only diff2html's escaped output is ever inserted as HTML.)
+- **Nothing gets lost:** `visibleLines(patch)` reads the hunk headers to work out which line numbers the diff shows. Comments on other lines
+  (usually outdated: new commits moved the code), or on files with no diff (binary, too large), are listed above the file's diff.
+- **One source of truth:** the page loads reviews once and passes them to both the Reviews tab and the Files tab. Submitting a review
+  reloads that list, so a new comment shows up under its line straight away. A test covers that flow end to end.
+- **Alternative considered:** render the whole diff ourselves from diff2html's `parse()` output as React elements. That would mean no DOM patching,
+  but we'd rebuild diff2html's word-level highlighting and styles. DOM insertion into a tiny, well-defined structure was the smaller change.
+  The tests pin the structure (`line-num1`/`line-num2`), so a diff2html upgrade that changes it fails CI.
+
+## Part 15: Replying in review threads
+
+### Q86. Gitea's API has no "reply to comment" endpoint. How do replies from the Files tab work?
+
+- **What a reply really is in Gitea:** an inline comment on the same file and the same line. Gitea groups every comment on one
+  spot into one conversation. We confirmed this live: a reviewer comment on line 1, then the author's comment on line 1, show up
+  as one thread in Gitea's UI.
+- **So a reply is a tiny review:** `POST /api/prs/…/reviews` with `{ event: 'COMMENT', body: '', comments: [{ path, line, body }] }`.
+  No new endpoint, no new authorization rules: the same route, the same sudo (the reply is authored by *you* in Gitea),
+  the same webhook writes it to Postgres.
+- **Removed lines:** a comment on a deleted line has no new-file line, only an old one. The API schema now accepts exactly
+  one of `line` or `oldLine` (a zod `refine`), and the Gitea client maps them to `new_position` / `old_position`.
+  Sending both, neither, or `oldLine: 0` is a 400 (tests for each).
+- **Analogy:** there is no "reply" button on a whiteboard. You write your answer right next to the note you're answering,
+  and everyone reads them together.
+- **Trade-off:** we don't get true parent/child links (no "reply to *this* comment" if two threads share a line). For
+  line-level code review that's fine, and it matches exactly what Gitea itself shows.
+
+### Q87. The thread (with a Reply form) lives inside HTML React didn't create. How do you get React state and events in there?
+
+- **`createPortal(children, domNode)`** renders React children into any DOM node while keeping them in the React tree: state,
+  hooks, event handlers and context all work as usual, and text is escaped as usual.
+- `DiffView` inserts one empty `<tr><td>` under each commented line (plain DOM work in `useLayoutEffect`), stores the `td`, and
+  then renders `createPortal(<CommentThread …/>, td, key)` for each.
+- **Stable rows:** rows are kept in a `Map` keyed by `new:<line>` / `old:<line>`. After the reviews reload, an existing thread
+  reuses its `<tr>`, so its portal target doesn't change and React keeps the component's state. That's why a half-written reply
+  in another thread survives when you send one (there is a test for exactly this). If we created fresh rows each time, every
+  open Reply box would be wiped on each reload.
+- **Cleanup:** rows for threads that disappeared are removed; on unmount all rows are removed. If the diff HTML itself changes,
+  React replaces the whole `innerHTML`, our old rows go with it, and `root.contains(tr)` tells us to make new ones.
+- **A subtle infinite loop avoided:** a default prop `comments = []` creates a new array every render. With the effect depending
+  on `comments` and calling `setThreads`, that would render → new array → effect → setState → render… forever. A shared module-level
+  `NO_COMMENTS` constant fixes it. Same reason the comment lists are `useMemo`'d.
+
+### Q88. Why does a failed reply keep the text, and why is the reply function allowed to throw?
+
+- `replyInThread` (in `PrReview.jsx`) awaits `submitPrReview` and lets errors propagate. `CommentThread` catches them, shows the
+  message in a `role="alert"`, and **keeps the textarea content**. Losing what someone typed because of a network blip is the
+  most annoying bug a form can have.
+- On success it clears and closes the form and reloads the shared review list, so the reply appears in the thread (and in the
+  Reviews tab) without a page reload.
+- Client checks mirror the API (empty after trimming → "Write a reply first.", 5,000 characters max), so obvious mistakes never
+  make a round trip. The API still validates: the browser is never trusted.
+- **Read-only when closed:** the Reply button only exists when `pr.canReview` is true (open PR, and you're the author, an assigned
+  reviewer or an admin). A merged mission still shows its threads, without buttons.
+
+### Q89. Replies exposed a webhook bug. What was it, and how did you fix it?
+
+- **The bug:** every `pull_request_comment` review webhook was treated as "a reviewer started reviewing": it set the PR to `in_review`
+  and marked the assignment completed. Once authors could comment inline, an author replying "fixed it!" would have moved their
+  own PR along and closed the reviewer's assignment as if the review were done.
+- **The fix:** `handlePullRequestReview` compares `sender.login` with the PR's author (case-insensitively, like Gitea logins).
+  An author's comment is stored as a `comment` in `review_comments`, and the handler returns early: no status change, no
+  assignment completed. An author "approve" can't count either (Gitea blocks it anyway; we defend in depth).
+- **Stats too:** `reviews_given` on the dashboard now joins `pull_requests` and excludes comments on your own PRs, so replying
+  to your reviewer doesn't count as reviewing.
+- **Tests:** an author comment (sender `RAVI` vs author `ravi`) keeps `awaiting_review` with no completed assignment; a reviewer
+  comment still moves to `in_review`; an integration test checks `reviews_given`. Verified live on a local Gitea PR.
+- **Lesson:** a new feature can make an old assumption false ("only reviewers send review events"). When you open a new path into
+  existing code, re-read the handlers it flows through.
+
+### Q90. A timeout on "create review" produced duplicate comments. Why, and how did you fix it without an idempotency key?
+
+- **What happened (seen live):** Gitea took more than 10s to save the first review on a new PR. Our client gave up at 10s and the API
+  said 502 "couldn't be reached; try again", but Gitea finished and saved it. The reply box keeps your text on errors, so
+  pressing Send again would post the reply **twice**.
+- **The core idea:** a timeout on a *write* is not a failure, it's an **unknown outcome**. Like a card machine showing "timeout"
+  after the bank already took the money: paying again charges you twice. (Same reason the merge flow re-reads the PR via `/sync`.)
+- **Fix, in layers:**
+  - **More patience for writes:** `createPullReview` waits `WRITE_TIMEOUT_MS` (30s) instead of 10s. Reads keep the short timeout.
+  - **Honest status:** `GiteaApiError` now has `timedOut`. A timed-out review → **504** "may still have been saved: check before sending
+    again", while a real network error (connection refused: nothing reached Gitea) stays **502** "try again".
+  - **Never retry automatically:** the route sends the write once (a test asserts exactly one `createPullReview` call on timeout).
+  - **Check, then decide (client):** on 504 the reply box re-reads the reviews. If a comment with the same text is on the same line,
+    the reply is treated as sent (no error, form closes). If not, it warns "it may still appear: check the thread before sending
+    again" and keeps the text. The main review form reloads the list on 504 so you can see.
+- **Why not an idempotency key?** Gitea's review API doesn't accept one, so we can't make the write itself idempotent. The next-best
+  pattern is *read after an ambiguous write* (reconcile). If Gitea supported it, a client-generated key per submission would be the
+  stronger fix.
+- **Remaining gap (honest):** if Gitea saves the reply *after* our check, a user who ignores the warning could still double-post.
+  The longer timeout plus the warning make that rare; a proper fix needs server-side dedupe or an idempotency key.
+- **Tests:** API 504 vs 502 and the single call; client timeout marked `timedOut` and the 30s write timeout; frontend "saved anyway →
+  sent", "not there → warning + text kept", review form 504 reloads and 502 doesn't. Verified live: the slow first review now returns 201.

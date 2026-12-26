@@ -40,11 +40,45 @@ approver who merges. Teams are organised by language; v1 is JavaScript only.
   - `src/db/migrations/*.sql`: schema, applied in filename order by `src/db/scripts/migrate.js`
   - `src/webhooks/`: `POST /webhooks/gitea` (signature check, delivery dedupe, event dispatch)
   - `src/auth/`: Sign in with Gitea (OAuth2 + PKCE + state), session tokens, cookie parsing
-  - `src/api/`: `/api/*` JSON routes for the frontend (`GET/PATCH /api/me`)
-  - `src/http/security.js`: CORS (frontend origin only), CSRF origin check, session loading, `requireAuth`
-  - `src/db/userStore.js`: users + sessions SQL
+  - `src/api/`: `/api/*` JSON routes for the frontend, `{ data, error }` envelope, bodies validated with zod
+    (`src/quests/questSchemas.js`):
+    - `GET/PATCH /api/me`; `/api/me/enrollments|progress|reviews`; `/api/me/tokens` (CLI tokens, session-only)
+    - `GET /api/quests`, `GET /api/quests/:slug` (includes your `enrollment`), `POST /api/quests/:slug/enroll`
+    - admin (`requireAdmin`): `/api/admin/quests` (mission control), `/api/admin/prs` (queue),
+      `POST /api/admin/prs/:owner/:repo/:number/merge|sync`, `PUT …/ai-verdict`, `GET /api/admin/quests/:slug/reviewers`
+    - PR review (`prReviewRouter.js`, author / assigned reviewer / admin only, else 404): `GET /api/prs/:owner/:repo/:number`
+      `[/commits|/files|/diff|/reviews]`, `POST …/reviews` `{ event: APPROVE|REQUEST_CHANGES|COMMENT, body, comments:[{path,line|oldLine,body}] }`.
+      Gitea is called with `Sudo: req.user.gitea_login` (never a client-supplied login); authors may only COMMENT;
+      creating a review waits 30s (`WRITE_TIMEOUT_MS`) and a timeout is 504 "may have been saved" (never retried; the page re-reads first); the diff is
+      stream-capped at 2 MB (422), per-file patches >100 KB are omitted; patches come from splitting the `.diff`
+      (`src/gitea/diffParser.js`). The review lands in the DB via the normal review webhook, not by this route.
+      Mission repos are PRIVATE: student = write (on enroll), assigned graduate reviewer = read (after-commit `grantRead`
+      effect on PR open, before the comment), admin = site admin (never added). If a reviewer can't see the repo, the PR
+      review API grants read on demand (role `reviewer` only, never author/admin: PUT collaborator would downgrade write).
+      `npm run gitea:sync-access` (`src/gitea/syncRepoAccess.js`) repairs all repos; access is only added, never removed.
+    - `dto.js` shapes rows for the browser (no internal ids)
+  - `src/quests/startMission.js`: enroll = create the student's repo from the template in Gitea (collaborator +
+    protected `main`), compensating delete if a later step fails, then insert the enrollment (idempotent)
+  - `src/gitea/giteaApi.js`: Gitea REST client (admin token, timeouts, `GiteaApiError`; status 0 = network/timeout)
+  - `src/webhooks/reconcile.js`: re-read a PR from Gitea and apply it with the webhook handler (merge/Sync)
+  - `src/http/security.js`: CORS (frontend origin only), CSRF origin check, session or Bearer token loading,
+    `requireAuth`/`requireAdmin`, security headers, `/auth` rate limit. `src/http/shutdown.js`: graceful SIGTERM
+  - `src/db/userStore.js`: users, sessions, API tokens SQL. `missionStore.js`: enrollments/progress/reviews.
+    `adminStore.js`: PR queue, AI verdicts, quest graduates
 - `frontend/`: React 19 + Vite. `src/api/client.js` is the only place that calls the backend.
-  Sign-in, onboarding and logout are real; dashboard quests/stats are still sample data. Deploys to Vercel.
+  All pages use real data: sign-in, onboarding, dashboard (your missions + stats), quest board/briefing with
+  "Start mission", Reviews (`/reviews`), PR review page (`/prs/:owner/:repo/:number`, `src/pages/prReview/`: tabs
+  Overview/Commits/Files/Reviews, diff2html lazy-loaded in `DiffView.jsx`, review comments placed under their diff line
+  (`inlineComments.js`; off-diff ones listed above the file) as `CommentThread` portals into stable `<tr>`s with a Reply box
+  (reply = COMMENT review, empty body, one comment on the same path + `line`/`oldLine`; only when `canReview`). Webhook: a review
+  comment from the PR author is just a comment (no `in_review`, no assignment completed, not in `reviews_given`). Review form mirrors the API's zod rules;
+  `client.js` refuses PR addresses with dot/extra segments before fetching), Settings (`/settings`, CLI tokens), and admin-only Mission control
+  (`/admin/quests`) and PR queue (`/admin/prs`). Has its own ESLint (`eslint.config.js`) and Prettier
+  (`.prettierrc.json`, width 120): use `npm run format` there, never `npx prettier` from another folder.
+  On Windows run Vitest from an uppercase drive path (`F:\…`): a lowercase `f:` cwd loads Vitest twice and every
+  suite fails with "Cannot read properties of undefined (reading 'config')". Deploys to Vercel.
+- `.github/workflows/ci.yml`: api (lint, format, unit, integration with a Postgres service) and frontend
+  (lint, format, test, build) on every push/PR.
 - `docker-compose.yml`: local Gitea (:3001) and Postgres (:5432).
 - `notes/`, `dev-cycle-architecture.html`: personal notes, gitignored.
 - `ARCHITECTURE.md`: learning doc with Mermaid diagrams (system, backend layers, webhook sequence,
@@ -56,16 +90,21 @@ approver who merges. Teams are organised by language; v1 is JavaScript only.
 ```bash
 docker compose up -d gitea postgres   # from repo root
 cd api
-cp .env.example .env                  # then set GITEA_WEBHOOK_SECRET, GITEA_ADMIN_LOGIN, GITEA_OAUTH_CLIENT_ID/SECRET
+cp .env.example .env                  # then set GITEA_WEBHOOK_SECRET, GITEA_ADMIN_LOGIN, GITEA_ADMIN_TOKEN, GITEA_OAUTH_CLIENT_ID/SECRET
 npm run migrate                       # apply SQL migrations
-npm run seed                          # load/refresh the starter quests (idempotent, upsert by slug)
+npm run seed                          # insert missing starter quests (idempotent; never overwrites: edit quests in mission control)
+npm run gitea:bootstrap               # create Gitea orgs, one template repo per quest, and the org webhook (idempotent)
+npm run gitea:sync-access             # make mission repos private + give assigned reviewers read access (idempotent)
 npm run dev                           # API on :4000 with --watch (reloads on src changes, NOT .env: restart after editing .env)
 npm test                              # node:test, no DB needed
+TEST_DATABASE_URL=postgres://questline:questline@localhost:5432/questline_test npm run test:integration
+                                      # real-Postgres store tests; DB name must contain "test" (it is wiped)
 npm run lint                          # ESLint (eslint.config.js)
 npm run format:check                  # Prettier check; `npm run format` to fix
 
 cd frontend && npm run dev            # Vite dev server (:5173)
 cd frontend && npm test               # Vitest + Testing Library (jsdom)
+cd frontend && npm run lint && npm run format:check && npm run build
 ```
 
 ## Authentication
@@ -78,6 +117,11 @@ cd frontend && npm test               # Vitest + Testing Library (jsdom)
   `Secure` in prod); only its SHA-256 is stored in `sessions`. Not JWTs, so logout and revocation are instant.
 - **Browser security:** CORS allows only `FRONTEND_URL` with credentials; every non-GET `/api` and
   `/auth/logout` request must carry `Origin: FRONTEND_URL` (CSRF). Webhooks get no CORS.
+- **CLI tokens (004):** `Authorization: Bearer ql_pat_…`; only SHA-256 stored (`api_tokens`, `public_id` UUID in URLs).
+  A Bearer request ignores cookies and is exempt from the CSRF check (browsers never attach it automatically).
+  Creating/listing/revoking tokens requires a browser session (403 with a token).
+- **Hardening:** security headers (CSP `default-src 'none'`, HSTS only in production), fixed-window rate limit on
+  `/auth/*` (429 + Retry-After), `TRUST_PROXY` for the real client IP, JSON bodies max 50kb, graceful SIGTERM.
 - **Planned (option 2): branded Questline sign-up.** Questline's own sign-up page; the backend creates the
   matching Gitea account through the Gitea admin API and stores it on the same `users` row
   (`gitea_user_id`, `password_hash` already exist). Both sign-in methods can coexist. See ARCHITECTURE.md §8.
@@ -93,7 +137,8 @@ review_assignments (seniors assigned to a PR) · review_comments (human or AI; A
 record model/prompt/rules versions) · feedback_log (one row per AI comment: admin verdict
 approved|edited|rejected + auto-filled final outcome; this is the reviewer's eval dataset) ·
 webhook_deliveries (dedupe by X-Gitea-Delivery) · sessions (002: hashed session tokens;
-`users.experience_level` is NULL until onboarding).
+`users.experience_level` is NULL until onboarding) · quest_completions (004: one per user+quest, XP awarded on
+merge; also makes the user a graduate reviewer of that quest) · api_tokens (004: CLI tokens, hashed, revocable).
 
 Conventions: enums are CHECK constraints (not PG enum types); case-insensitive uniqueness
 via `lower()` indexes; new schema changes go in a new numbered migration file, never by
@@ -114,6 +159,16 @@ for local dev. The handler:
   `closed` → merged/closed state, enrollment status, `feedback_log` outcome; reviews → `review_comments`,
   assignment completed, review_status updated
 - PRs in non-quest repos are still tracked, with `quest_id` NULL
+- **Gotcha (Gitea 1.22):** the `X-Gitea-Event` header for reviews is the SHORT name (`pull_request_approved`,
+  `pull_request_rejected`, `pull_request_comment`); the payload's `review.type` uses the long
+  `pull_request_review_*` names. The dispatcher accepts both. Pushes to an open PR arrive as `pull_request` +
+  `synchronized`.
+- On open: a graduate of the quest is assigned (`FOR UPDATE SKIP LOCKED`, least recently assigned, never the
+  author), else the admin; a "Mission debrief started" comment is posted AFTER the transaction commits (`effects`).
+- On merge: `quest_completions` row + XP. If Gitea merges but the webhook never arrives (seen locally: merge API
+  returned 500 after 11s), `POST …/sync` reconciles from Gitea.
+- `npm run gitea:bootstrap` registers the webhook on the `questline-missions` org, so mission repos need no
+  per-repo setup.
 
 ## Roadmap (3 phases, from the master build plan)
 
@@ -132,10 +187,12 @@ for local dev. The handler:
 
 **Phase 1: questline-api (Node/Express), in progress**
 - ✅ Gitea webhook (HMAC, dedupe, PR lifecycle), schema + migrations, Sign in with Gitea, onboarding, frontend wiring
-- ⏳ Quests (list, detail, admin create) · enrollments (create the student's repo from the quest template via Gitea API,
-  return clone URL) · `quest_completions` on merge · graduated reviewer assignment + Gitea PR comment ·
-  AI reviewer stub (posts "AI review pending" comment) · admin PR queue + merge via Gitea API ·
-  `/reviewers/eligible/:questId`, `/users/me/reviews` · CLI API tokens
+- ✅ Quests (list, detail, admin create/edit) · enrollments (repo from template via Gitea API, clone URL) ·
+  `quest_completions` on merge · graduated reviewer assignment + Gitea PR comment (incl. "AI review: pending") ·
+  admin PR queue + merge/sync via Gitea API · `/api/admin/quests/:slug/reviewers`, `/api/me/reviews` · CLI API tokens ·
+  PR review API `/api/prs/…` (Gitea sudo) ·
+  hardening (headers, rate limit, graceful shutdown) · integration tests · CI
+- ⏳ Deploy (Railway, Vercel, Neon, Hetzner Gitea) per ARCHITECTURE.md §7.
 - Branding later: Questline-branded sign-up (option 2, Gitea account auto-created).
 
 **Phase 2: questline-ai (Python 3.11+ / FastAPI / Anthropic SDK)**
