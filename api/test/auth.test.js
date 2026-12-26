@@ -311,7 +311,7 @@ test('invalid experience levels and broken JSON are rejected with 400', async (t
   assert.equal((await patchMe(base, session, {})).status, 400);
   const broken = await patchMe(base, session, '{"experienceLevel":');
   assert.equal(broken.status, 400);
-  assert.deepEqual(await broken.json(), { error: 'bad request' });
+  assert.deepEqual(await broken.json(), { data: null, error: 'bad request' });
 });
 
 test('onboarding requires sign-in', async (t) => {

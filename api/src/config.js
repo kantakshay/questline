@@ -17,6 +17,21 @@ const config = {
   // and merges by anyone else are logged as a warning.
   giteaAdminLogin: process.env.GITEA_ADMIN_LOGIN || '',
 
+  // Gitea REST API token of the admin/bot account. Questline uses it to create student
+  // mission repos, post PR comments and merge PRs. Server-side only: never sent to browsers.
+  giteaApiToken: process.env.GITEA_ADMIN_TOKEN || '',
+  // Template repos live in one org, student mission repos in another (one org-level webhook
+  // on the missions org covers every student repo).
+  giteaTemplateOrg: process.env.GITEA_TEMPLATE_ORG || 'questline-templates',
+  giteaMissionsOrg: process.env.GITEA_MISSIONS_ORG || 'questline-missions',
+  // Where Gitea (inside Docker) can reach this API, used when bootstrapping the webhook.
+  webhookTargetUrl: process.env.WEBHOOK_TARGET_URL || 'http://host.docker.internal:4000/webhooks/gitea',
+
+  // Number of reverse proxies in front of the API (Railway: 1). Makes req.ip the real client IP,
+  // which the rate limiter relies on. 0 = trust nothing (local dev).
+  trustProxy: Number(process.env.TRUST_PROXY) || 0,
+  isProduction: process.env.NODE_ENV === 'production',
+
   // Sign in with Gitea (an OAuth2 application registered in Gitea).
   giteaOAuthClientId: process.env.GITEA_OAUTH_CLIENT_ID || '',
   giteaOAuthClientSecret: process.env.GITEA_OAUTH_CLIENT_SECRET || '',

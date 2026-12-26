@@ -125,6 +125,7 @@ test('GET /api/quests/:slug returns the full briefing', async () => {
       difficulty: 'beginner',
       xp: 100,
       briefing: 'Agent, decode the signal log.',
+      enrollment: null, // this student hasn't started the mission
     });
   } finally {
     server.close();

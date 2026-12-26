@@ -1,7 +1,11 @@
 const express = require('express');
-const { requireSameOrigin, loadSession, requireAuth } = require('../http/security');
+const { requireSameOrigin, loadSession, requireAuth, requireAdmin } = require('../http/security');
 const { sendError } = require('../http/respond');
 const { createQuestRouter } = require('./questRouter');
+const { createAdminQuestRouter } = require('./adminQuestRouter');
+const { createAdminPrRouter } = require('./adminPrRouter');
+const { createMeRouter } = require('./meRouter');
+const { createPrReviewRouter } = require('./prReviewRouter');
 
 const EXPERIENCE_LEVELS = new Set(['junior', 'senior']);
 
@@ -19,9 +23,20 @@ function toPublicUser(u) {
   };
 }
 
-function createApiRouter({ config, userStore, questStore }) {
+function createApiRouter({
+  config,
+  userStore,
+  questStore,
+  missionStore,
+  adminStore,
+  giteaApi,
+  reconcilePullRequest,
+  logger = console,
+}) {
   const router = express.Router();
-  router.use(express.json({ limit: '10kb' }));
+  // 50kb: room for a long mission briefing (up to 10,000 characters, and a character can
+  // take up to 4 bytes in UTF-8) while still refusing huge bodies before any route runs.
+  router.use(express.json({ limit: '50kb' }));
   router.use(requireSameOrigin(config.frontendUrl));
   router.use(loadSession(userStore));
 
@@ -42,8 +57,26 @@ function createApiRouter({ config, userStore, questStore }) {
     return res.json({ user: toPublicUser(updated) });
   });
 
+  // Your missions, progress, reviews and CLI tokens.
+  router.use('/me', requireAuth, createMeRouter({ missionStore, userStore, config }));
+
   // Every quest route needs a signed-in user.
-  router.use('/quests', requireAuth, createQuestRouter({ questStore }));
+  router.use(
+    '/quests',
+    requireAuth,
+    createQuestRouter({ questStore, missionStore, giteaApi, config, logger }),
+  );
+
+  // Code review of one PR: its author, its assigned reviewers and admins (everyone else 404).
+  router.use('/prs', requireAuth, createPrReviewRouter({ missionStore, giteaApi, logger }));
+
+  // Mission control: admins only (401 signed out, 403 for students).
+  router.use('/admin/quests', requireAdmin, createAdminQuestRouter({ questStore }));
+  router.use(
+    '/admin',
+    requireAdmin,
+    createAdminPrRouter({ adminStore, giteaApi, reconcilePullRequest, logger }),
+  );
 
   // Unknown /api routes: JSON 404 instead of Express's default HTML "Cannot GET" page.
   router.use((req, res) => sendError(res, 404, 'not found'));
